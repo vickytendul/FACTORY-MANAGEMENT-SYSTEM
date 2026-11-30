@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FactoryManagementSystem.Entities;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Primitives;
@@ -119,12 +120,21 @@ namespace FactoryManagementSystem.Services.Attendance
         // needs on the chance that ten other lines ask next.
         private static readonly TimeSpan ClosedDayTtl = TimeSpan.FromHours(2);
 
-        /// Dropped wholesale whenever anybody writes attendance, so a
-        /// correction to last week is visible immediately rather than
-        /// within the window. One token for every entry this repository
-        /// holds - IMemoryCache cannot forget by prefix, and cancelling
-        /// is how it is asked to.
-        private static CancellationTokenSource _held = new();
+        /// One token per day held, so a write drops that day and leaves
+        /// the rest alone. IMemoryCache cannot forget by prefix;
+        /// cancelling a token is how it is asked to.
+        ///
+        /// Per day and not one token for the lot, because a write is
+        /// always about one date. Dropping everything would have made
+        /// this useless exactly when it matters: supervisors mark
+        /// attendance all morning, across every line, and each save
+        /// would have thrown away a month of settled days to record one
+        /// thing about today. Today is not held in the first place.
+        private static readonly ConcurrentDictionary<DateTime, CancellationTokenSource>
+            _dayTokens = new();
+
+        private static CancellationTokenSource TokenFor(DateTime day) =>
+            _dayTokens.GetOrAdd(day, _ => new CancellationTokenSource());
 
         /// Today in UTC, which is never ahead of the factory's own date:
         /// IST is UTC+5:30, so a day this calls closed has certainly
@@ -184,7 +194,7 @@ namespace FactoryManagementSystem.Services.Attendance
                     HeldKey(scope, d),
                     rows.Where(r => Utc(r.AttendanceDate) == d).ToList(),
                     new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = ClosedDayTtl }
-                        .AddExpirationToken(new CancellationChangeToken(_held.Token)));
+                        .AddExpirationToken(new CancellationChangeToken(TokenFor(d).Token)));
             }
 
             return result;
@@ -261,14 +271,24 @@ namespace FactoryManagementSystem.Services.Attendance
             return Convert.ToHexString(hash, 0, 8);
         }
 
-        /// Called after every write. Everything held is dropped, so a
-        /// correction to a day that has already closed shows up at once
-        /// instead of within the window.
+        /// Drops one day. A correction to a day that has already closed
+        /// shows up at once instead of within the window, and the other
+        /// twenty-nine days of the month stay where they are.
+        private static void Drop(DateTime utcDate)
+        {
+            if (_dayTokens.TryRemove(Utc(utcDate), out var token))
+            {
+                token.Cancel();
+                token.Dispose();
+            }
+        }
+
+        /// The interface's blunt instrument, for a caller that knows
+        /// something changed and not which day. Rare: the write path
+        /// drops the one day it touched.
         public void InvalidateCache()
         {
-            var old = Interlocked.Exchange(ref _held, new CancellationTokenSource());
-            old.Cancel();
-            old.Dispose();
+            foreach (var day in _dayTokens.Keys.ToList()) Drop(day);
         }
 
         public async Task<int> ApplyAsync(AttendancePlan plan, bool allowCreate)
@@ -362,11 +382,16 @@ namespace FactoryManagementSystem.Services.Attendance
 
             await tx.CommitAsync();
 
-            // Here and not only in the controller: a write that forgets
-            // to drop what is held is a report that goes on showing the
-            // day as it was before the correction, and the one place
-            // that cannot forget is the one doing the writing.
-            InvalidateCache();
+            // The one day this plan touched, and here rather than only
+            // in the controller: a write that forgets to drop what is
+            // held is a report that goes on showing the day as it was
+            // before the correction, and the one place that cannot
+            // forget is the one doing the writing.
+            //
+            // Marking today drops nothing, because today was never
+            // held - which is why a morning of marking across every
+            // line leaves the month's settled days untouched.
+            Drop(plan.AttendanceDate);
             return touched;
         }
 

@@ -198,18 +198,41 @@ namespace FactoryManagementSystem.Controllers
 
             try
             {
-                var live = await _sessions.Repository.RecentAsync(
-                    DateTimeOffset.UtcNow.AddDays(-90));
-                var ids = live
-                    .Where(s => string.Equals(
-                        s.Username, target, StringComparison.OrdinalIgnoreCase))
-                    .Select(s => s.Id)
-                    .ToList();
-
-                var count = await _sessions.Repository.EndAllForAsync(target, Me);
+                var ids = await _sessions.Repository.EndAllForAsync(target, Me);
                 _sessions.ForgetAll(ids);
 
-                return Ok(new { Success = true, Ended = count, Username = target });
+                return Ok(new { Success = true, Ended = ids.Count, Username = target });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
+        // POST: api/Sessions/end-everyone
+        //
+        // Every device, everybody, at once. The whole factory types a
+        // password again.
+        //
+        // Yours included, deliberately: "sign everybody out except me"
+        // is a different thing to want, and the reasons for pressing
+        // this - a password changed, a device unaccounted for, a doubt
+        // about who holds what - are all reasons your own token should
+        // go too.
+        [HttpPost("end-everyone")]
+        public async Task<IActionResult> EndEveryone()
+        {
+            if (_sessions.Repository == null)
+                return BadRequest(new { Success = false, Message = "Sessions are not being recorded on this server." });
+
+            if (!IsAdmin) return Forbid();
+
+            try
+            {
+                var ids = await _sessions.Repository.EndEveryoneAsync(Me);
+                _sessions.ForgetAll(ids);
+
+                return Ok(new { Success = true, Ended = ids.Count });
             }
             catch (Exception ex)
             {

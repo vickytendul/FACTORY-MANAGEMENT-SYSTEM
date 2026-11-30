@@ -110,18 +110,40 @@ namespace FactoryManagementSystem.Services.Sessions
             return await cmd.ExecuteNonQueryAsync() > 0;
         }
 
-        /// Ends every live session of one person, on every device.
-        public async Task<int> EndAllForAsync(string username, string endedBy)
+        /// Ends every live session of one person, on every device, and
+        /// says which they were.
+        ///
+        /// The ids come back from the statement that ends them rather
+        /// than from a read before it: a session opened between the two
+        /// would be ended and not named, and would go on working until
+        /// the tracker next read the table.
+        public Task<List<Guid>> EndAllForAsync(string username, string endedBy) =>
+            EndManyAsync(
+                "and lower(username) = lower(@u)",
+                endedBy,
+                new NpgsqlParameter("u", username));
+
+        /// Ends every live session there is, for everybody.
+        public Task<List<Guid>> EndEveryoneAsync(string endedBy) =>
+            EndManyAsync(string.Empty, endedBy);
+
+        private async Task<List<Guid>> EndManyAsync(
+            string extraWhere, string endedBy, params NpgsqlParameter[] ps)
         {
-            await using var cmd = _dataSource.CreateCommand("""
+            await using var cmd = _dataSource.CreateCommand($"""
                 update public.app_sessions
                 set ended_at = now(), ended_by = @by
-                where lower(username) = lower(@u)
-                  and ended_at is null and expires_at > now()
+                where ended_at is null and expires_at > now()
+                {extraWhere}
+                returning id
                 """);
-            cmd.Parameters.AddWithValue("u", username);
             cmd.Parameters.AddWithValue("by", endedBy);
-            return await cmd.ExecuteNonQueryAsync();
+            foreach (var p in ps) cmd.Parameters.Add(p);
+
+            await using var r = await cmd.ExecuteReaderAsync();
+            var ids = new List<Guid>();
+            while (await r.ReadAsync()) ids.Add(r.GetGuid(0));
+            return ids;
         }
 
         /// Every session still worth showing: live now, or started

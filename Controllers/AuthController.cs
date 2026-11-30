@@ -223,6 +223,74 @@ namespace FactoryManagementSystem.Controllers
             }
         }
 
+        // POST: api/Auth/reset-pin
+        //
+        // A PIN forgotten and set again by the person who forgot it,
+        // against the same payroll proof enrolment uses. Until this, a
+        // forgotten PIN meant finding an Admin, and eight hundred people
+        // share three of them.
+        //
+        // Every device that person was signed in on is signed out. Two
+        // reasons, and the second is the important one: a PIN changed on
+        // a phone left somewhere should not leave that phone signed in,
+        // and if somebody else did this, the real person finds out the
+        // moment their own screens ask for a password.
+        [AllowAnonymous]
+        [HttpPost("reset-pin")]
+        public async Task<IActionResult> ResetPin([FromBody] EnrolRequest request)
+        {
+            try
+            {
+                var result = await _enrolment.ResetPinAsync(
+                    request.EmployeeCode, request.Proof, request.Pin);
+
+                if (!result.Ok || result.User == null)
+                    return BadRequest(new { Success = false, result.Message });
+
+                var user = result.User;
+                var endedElsewhere = 0;
+
+                if (_sessions.Repository != null)
+                {
+                    try
+                    {
+                        var ids = await _sessions.Repository.EndAllForAsync(
+                            user.Username, "pin-reset");
+                        _sessions.ForgetAll(ids);
+                        endedElsewhere = ids.Count;
+                    }
+                    catch (Exception ex)
+                    {
+                        // The PIN is already changed and the old one no
+                        // longer opens anything. Tokens already issued
+                        // outlive this by their own clock, which is the
+                        // thing worth logging and not worth refusing a
+                        // sign-in over.
+                        _log.LogWarning(
+                            ex, "Sessions could not be ended after a PIN reset");
+                    }
+                }
+
+                // Signed in on this device, the way enrolling is: somebody
+                // who has just proved who they are and chosen a PIN should
+                // not be made to type it straight back.
+                return Ok(new
+                {
+                    Success = true,
+                    Token = await TokenForAsync(user, request.Device, request.Platform),
+                    Username = user.Username,
+                    DisplayName = user.DisplayName,
+                    Role = user.Role,
+                    SignedOutElsewhere = endedElsewhere,
+                    Message = result.Message,
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
         // One-time bootstrap: only works while the Users collection is empty,
         // so it self-disables permanently after the first Admin is created.
         [AllowAnonymous]

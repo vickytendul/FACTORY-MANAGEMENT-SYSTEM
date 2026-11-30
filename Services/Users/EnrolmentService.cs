@@ -74,7 +74,34 @@ namespace FactoryManagementSystem.Services.Users
 
         public sealed record Result(bool Ok, string Message, AppUser? User = null);
 
-        public async Task<Result> EnrolAsync(string employeeCode, string proof, string pin)
+        public Task<Result> EnrolAsync(string employeeCode, string proof, string pin) =>
+            SetPinAsync(employeeCode, proof, pin, reset: false);
+
+        /// A PIN forgotten, set again by the person who forgot it.
+        ///
+        /// The same door as enrolment and the same proof, which is the
+        /// point: payroll can say whether this is a real current
+        /// employee and whether the person at the screen is them, and
+        /// that is all either of these needs it to say.
+        ///
+        /// One thing is genuinely weaker here and is worth saying
+        /// plainly rather than leaving in the code to be discovered.
+        /// Enrolment is safe partly because it happens once and is
+        /// loud: somebody enrolling in your name makes your own
+        /// enrolment fail, and you find out. A reset can be done to a
+        /// live account. What keeps it loud is that it takes the real
+        /// person's PIN away - they find out the next time they sign
+        /// in, which on this floor is the same morning - and that every
+        /// device they were signed in on is signed out with it. A
+        /// colleague who knows your birthday could do this; they could
+        /// already have enrolled as you before you did.
+        ///
+        /// Five tries an hour per code, the same counter enrolment uses.
+        public Task<Result> ResetPinAsync(string employeeCode, string proof, string pin) =>
+            SetPinAsync(employeeCode, proof, pin, reset: true);
+
+        private async Task<Result> SetPinAsync(
+            string employeeCode, string proof, string pin, bool reset)
         {
             var code = (employeeCode ?? string.Empty).Trim().ToUpperInvariant();
             if (code.Length == 0)
@@ -86,15 +113,31 @@ namespace FactoryManagementSystem.Services.Users
                     "Choose a PIN of 4 to 6 digits that is not all the same digit.");
             }
 
-            // Already enrolled is not a failure to explain in detail: an
-            // account exists, so the answer is to log in or to ask for a
-            // reset, and saying which accounts exist is not this
-            // endpoint's business.
-            if (await _users.FindByUsernameAsync(code) != null)
+            var existing = await _users.FindByUsernameAsync(code);
+
+            // Whether an account exists is the one thing these two
+            // endpoints do say, because it is the whole difference
+            // between them and the person needs to be sent to the other
+            // one. It is not much of a secret either: the employee codes
+            // are printed on the cards.
+            if (!reset && existing != null)
             {
                 return new Result(false,
                     "This employee code already has an account. Log in, "
-                    + "or ask an Admin to reset the PIN.");
+                    + "or use \"Forgot your PIN?\".");
+            }
+
+            if (reset && existing == null)
+            {
+                return new Result(false,
+                    "That employee code has no account yet. "
+                    + "Use \"First time? Set your PIN\".");
+            }
+
+            if (reset && !existing!.IsActive)
+            {
+                return new Result(false,
+                    "This account has been deactivated. Ask an Admin.");
             }
 
             if (TooManyTries(code))
@@ -131,6 +174,26 @@ namespace FactoryManagementSystem.Services.Users
                     "That employee code and detail do not match our records.");
             }
 
+            // Work factor 12, the same target a login rehashes to, so an
+            // account set up this way is not slower to sign in than an
+            // Admin-created one.
+            var hash = BCrypt.Net.BCrypt.HashPassword(pin, 12);
+
+            if (reset)
+            {
+                await _users.SetPasswordHashAsync(code, hash);
+                _attempts.TryRemove(code, out _);
+                _logger.LogInformation(
+                    "PIN reset for {Code} against the payroll roster", code);
+
+                // The stored role is left exactly as it was. A login
+                // brings it back in line with where this person works -
+                // see AuthController.RefreshRoleAsync - and forgetting a
+                // PIN says nothing about anybody's job.
+                existing!.PasswordHash = hash;
+                return new Result(true, "PIN changed.", existing);
+            }
+
             // What they may see, from where they work - not from anything
             // they chose on the way in.
             var role = await _access.TierForAsync(code) ?? FallbackRole;
@@ -139,10 +202,7 @@ namespace FactoryManagementSystem.Services.Users
             {
                 Username = code,
                 DisplayName = (person.Name ?? code).Trim(),
-                // Work factor 12, the same target a login rehashes to, so
-                // an enrolled account is not slower to sign in than an
-                // Admin-created one.
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword(pin, 12),
+                PasswordHash = hash,
                 Role = role,
                 IsActive = true,
                 CreatedOn = DateTime.UtcNow,

@@ -1031,6 +1031,38 @@ namespace FactoryManagementSystem.Controllers
         /// a question that does not arise.
         private Dictionary<string, Dictionary<DateTime, int>>? _borrowClaim;
 
+        /// One line's attendance rows for a set of dates, read once per
+        /// request.
+        ///
+        /// The loans pass and the own-attendance pass both want exactly
+        /// this, and both were asking for it: the same statement with
+        /// the same parameters, twice per line, on every call. Across
+        /// the floor it was the most-called query in the database by a
+        /// wide margin - a hundred and thirty-three thousand times
+        /// against the widest table there is.
+        ///
+        /// A controller is built per request, so this lives and dies
+        /// with one, the same as [_borrowClaim] beside it. Nothing
+        /// writes attendance in the middle of reading it.
+        private readonly Dictionary<string, List<AttendanceTransaction>> _lineDateRows = new();
+
+        private async Task<List<AttendanceTransaction>> LineDateRowsAsync(
+            int lineId, IEnumerable<DateTime> utcDates)
+        {
+            var days = utcDates
+                .Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
+                .Distinct().OrderBy(d => d).ToList();
+            if (days.Count == 0) return new List<AttendanceTransaction>();
+
+            var key = lineId + ":" + string.Join(
+                ",", days.Select(d => d.ToString("yyyyMMdd")));
+            if (_lineDateRows.TryGetValue(key, out var hit)) return hit;
+
+            var rows = await _attendance.GetForLineDatesAsync(lineId, days);
+            _lineDateRows[key] = rows;
+            return rows;
+        }
+
         /// The layout as it stood on each day of the range: day, then
         /// line, then the people placed on it. Null on the endpoints that
         /// answer for one day as it is now, where today's allocation IS
@@ -1160,8 +1192,8 @@ namespace FactoryManagementSystem.Controllers
             var seen = new Dictionary<string, Dictionary<DateTime, Dictionary<int, int>>>(
                 StringComparer.OrdinalIgnoreCase);
 
-            var rows = await _attendance.GetByReplacementCodesAllDatesAsync(
-                homeLineByCode.Keys.ToList());
+            var rows = await _attendance.GetByReplacementCodesForDatesAsync(
+                homeLineByCode.Keys.ToList(), wanted);
 
             foreach (var tx in rows)
             {
@@ -1226,7 +1258,7 @@ namespace FactoryManagementSystem.Controllers
             // A replacement whose code is NOT on this line's layout came
             // from somewhere else; one that IS on it is an ordinary
             // same-line cover and is already counted through the layout.
-            foreach (var tx in await _attendance.GetForLineDatesAsync(lineId, dates))
+            foreach (var tx in await LineDateRowsAsync(lineId, dates))
             {
                 var code = (tx.ReplacementEmployeeCode ?? "").Trim();
                 if (code.Length == 0) continue;
@@ -1257,7 +1289,7 @@ namespace FactoryManagementSystem.Controllers
             // Lent out: rows on ANY line naming one of this line's people as
             // the replacement.
             var codes = context.EmployeeSectionMap.Keys.ToList();
-            foreach (var tx in await _attendance.GetByReplacementCodesAllDatesAsync(codes))
+            foreach (var tx in await _attendance.GetByReplacementCodesForDatesAsync(codes, dates))
             {
                 // Covering on their own line is not lending - they are
                 // still here, just on a different operation.
@@ -1286,7 +1318,7 @@ namespace FactoryManagementSystem.Controllers
                 byDate[DateTime.SpecifyKind(d.Date, DateTimeKind.Utc)] =
                     new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var row in await _attendance.GetForLineDatesAsync(lineId, byDate.Keys.ToList()))
+            foreach (var row in await LineDateRowsAsync(lineId, byDate.Keys.ToList()))
             {
                 var day = DateTime.SpecifyKind(row.AttendanceDate.Date, DateTimeKind.Utc);
                 var code = (row.EmployeeCode ?? string.Empty).Trim();

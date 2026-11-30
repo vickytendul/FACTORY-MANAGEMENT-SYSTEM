@@ -122,14 +122,25 @@ namespace FactoryManagementSystem.Services.Attendance
                 new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = dates });
         }
 
-        public Task<List<AttendanceTransaction>> GetByReplacementCodesAllDatesAsync(
-            IEnumerable<string> replacementCodes)
+        public Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+            IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes.Where(c => !string.IsNullOrWhiteSpace(c))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (codes.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
-            return QueryAsync(Cols + " where replacement_employee_code = any(@c)",
-                new NpgsqlParameter("c", codes));
+
+            var dates = utcDates.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
+                .Distinct().ToArray();
+            if (dates.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
+
+            return QueryAsync(
+                Cols + " where replacement_employee_code = any(@c)"
+                     + " and attendance_date = any(@d)",
+                new NpgsqlParameter("c", codes),
+                new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
+                {
+                    Value = dates,
+                });
         }
 
         // Nothing to invalidate - there is no cache in this implementation.

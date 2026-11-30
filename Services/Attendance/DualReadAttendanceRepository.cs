@@ -111,13 +111,14 @@ namespace FactoryManagementSystem.Services.Attendance
                 () => _supabase.GetForLineDatesAsync(lineId, dates));
         }
 
-        public Task<List<AttendanceTransaction>> GetByReplacementCodesAllDatesAsync(
-            IEnumerable<string> replacementCodes)
+        public Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+            IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes.ToList();
-            return CompareAsync($"GetByReplacementCodesAllDates:{codes.Count}",
-                _firebase.GetByReplacementCodesAllDatesAsync(codes),
-                () => _supabase.GetByReplacementCodesAllDatesAsync(codes));
+            var dates = utcDates.ToList();
+            return CompareAsync($"GetByReplacementCodesForDates:{codes.Count}/{dates.Count}",
+                _firebase.GetByReplacementCodesForDatesAsync(codes, dates),
+                () => _supabase.GetByReplacementCodesForDatesAsync(codes, dates));
         }
 
         public void InvalidateCache()

@@ -66,12 +66,22 @@ namespace FactoryManagementSystem.Services.Attendance
             return found;
         }
 
-        public async Task<List<AttendanceTransaction>> GetByReplacementCodesAllDatesAsync(
-            IEnumerable<string> replacementCodes)
+        /// The dates are applied here rather than in the query, because
+        /// Firestore allows one WhereIn per query and the codes have it.
+        /// The Supabase side bounds both in SQL, which is the whole point
+        /// of the change; this keeps the legacy path answering the same
+        /// thing.
+        public async Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+            IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes
                 .Where(c => !string.IsNullOrWhiteSpace(c))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            var wanted = new HashSet<DateTime>(
+                utcDates.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc)));
+            if (wanted.Count == 0) return new List<AttendanceTransaction>();
+
             var found = new List<AttendanceTransaction>();
 
             const int chunkSize = 30;
@@ -81,7 +91,10 @@ namespace FactoryManagementSystem.Services.Attendance
                 var snapshot = await _firestore.AttendanceTransactions
                     .WhereIn(nameof(AttendanceTransaction.ReplacementEmployeeCode), chunk)
                     .GetSnapshotAsync();
-                found.AddRange(snapshot.Documents.Select(d => d.ConvertTo<AttendanceTransaction>()));
+                found.AddRange(snapshot.Documents
+                    .Select(d => d.ConvertTo<AttendanceTransaction>())
+                    .Where(t => wanted.Contains(
+                        DateTime.SpecifyKind(t.AttendanceDate.Date, DateTimeKind.Utc))));
             }
             return found;
         }

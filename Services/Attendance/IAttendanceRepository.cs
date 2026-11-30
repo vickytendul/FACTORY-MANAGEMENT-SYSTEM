@@ -28,11 +28,17 @@ namespace FactoryManagementSystem.Services.Attendance
         /// "borrowed in" half.
         Task<List<AttendanceTransaction>> GetForLineDatesAsync(int lineId, IEnumerable<DateTime> utcDates);
 
-        /// Rows on any line and any date naming one of these employees as
-        /// the replacement. The Line Summary "lent out" half; deliberately
-        /// unbounded by date, matching the query it replaces.
-        Task<List<AttendanceTransaction>> GetByReplacementCodesAllDatesAsync(
-            IEnumerable<string> replacementCodes);
+        /// Rows on any line, across these dates, naming one of these
+        /// employees as the replacement. The Line Summary "lent out" half.
+        ///
+        /// It was unbounded by date, which matched the Firestore query it
+        /// replaced and cost a great deal more here: both callers throw
+        /// away every row outside the range they asked about, so every
+        /// line's lent-out pass was reading the whole history of those
+        /// codes to use a fortnight of it. Sixty-eight thousand calls
+        /// against the widest table in the database.
+        Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+            IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates);
 
         void InvalidateCache();
 

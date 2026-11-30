@@ -109,6 +109,25 @@ namespace FactoryManagementSystem.Controllers
             }
         }
 
+        // GET: api/Sessions/ping
+        //
+        // "Is this device still signed in?" - and the answer is the
+        // status code, because SessionMiddleware has already refused
+        // the request if it is not.
+        //
+        // A device only ever found out it had been signed out by trying
+        // to do something. One left open on a screen that asks the
+        // server for nothing would sit there looking signed in, unable
+        // to do anything at all, until somebody touched it. This is
+        // what it asks on a timer instead.
+        //
+        // Deliberately the cheapest thing here: no database read of any
+        // kind. Whether a session has ended is already in memory - see
+        // SessionTracker - so a floor full of devices asking every few
+        // minutes costs the database nothing.
+        [HttpGet("ping")]
+        public IActionResult Ping() => Ok(new { Success = true });
+
         // POST: api/Sessions/{id}/end
         //
         // Signs one device out. Your own, or - as an Admin - anybody's.

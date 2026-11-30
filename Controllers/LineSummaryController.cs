@@ -1510,18 +1510,21 @@ namespace FactoryManagementSystem.Controllers
                 ? o
                 : new Dictionary<DateTime, (double output, double rej)>();
 
-            var totals = await AggregateLineOverDaysAsync(
+            var run = await AggregateLineOverDaysAsync(
                 lineId, context, days, outputByDate);
 
             return new FactoryLine(
                 LineId: lineId,
                 LineName: $"LINE NO {lineId}",
-                CcNo: context.CcNo,
-                Sam: context.Sam,
+                // What the line was running over THIS period, from the
+                // allocation history, and only today's as a fallback for
+                // a period it never ran at all.
+                CcNo: run.CcNo ?? context.CcNo,
+                Sam: run.Sam ?? context.Sam,
                 TotalPositions: context.LayoutItems.Count,
                 TailorsOnRoll: context.TailorsOnRoll,
                 OthersOnRoll: context.OthersOnRoll,
-                Totals: totals,
+                Totals: run.Totals,
                 LeftOnLayout: context.LeftOnLayout.Count);
         }
 
@@ -2210,12 +2213,17 @@ namespace FactoryManagementSystem.Controllers
                         .Select(b => new FactoryLine(
                             LineId: b.LineId,
                             LineName: $"LINE NO {b.LineId}",
-                            CcNo: b.Context.CcNo,
-                            Sam: b.Context.Sam,
+                            // What the line was running THAT day, not
+                            // what it is running now. A month's sheet was
+                            // labelling every row with this morning's
+                            // style, so last month read as though the
+                            // floor had never changed over.
+                            CcNo: b.PerDay[day].CcNo ?? b.Context.CcNo,
+                            Sam: b.PerDay[day].Sam ?? b.Context.Sam,
                             TotalPositions: b.Context.LayoutItems.Count,
                             TailorsOnRoll: b.Context.TailorsOnRoll,
                             OthersOnRoll: b.Context.OthersOnRoll,
-                            Totals: b.PerDay[day],
+                            Totals: b.PerDay[day].Totals,
                             LeftOnLayout: b.Context.LeftOnLayout.Count))
                         .OrderBy(l => l.LineId)
                         .ToList();
@@ -2246,7 +2254,7 @@ namespace FactoryManagementSystem.Controllers
         private sealed record LineDaily(
             int LineId,
             LineContext Context,
-            Dictionary<DateTime, LineTotals> PerDay);
+            Dictionary<DateTime, LineRun> PerDay);
 
         /// [AggregateLineOverDaysAsync] without the adding up.
         ///
@@ -2257,7 +2265,7 @@ namespace FactoryManagementSystem.Controllers
         /// original is on the path of every OWE report the factory opens
         /// and is not worth disturbing for this; if the classification
         /// rules change, change both.
-        private async Task<Dictionary<DateTime, LineTotals>> AggregateLinePerDayAsync(
+        private async Task<Dictionary<DateTime, LineRun>> AggregateLinePerDayAsync(
             int lineId,
             LineContext context,
             List<DateTime> days,
@@ -2296,7 +2304,7 @@ namespace FactoryManagementSystem.Controllers
 
             var ownByDate = await FetchOwnAttendanceRangeAsync(lineId, days);
 
-            var perDay = new Dictionary<DateTime, LineTotals>(days.Count);
+            var perDay = new Dictionary<DateTime, LineRun>(days.Count);
 
             foreach (var d in days)
             {
@@ -2324,18 +2332,35 @@ namespace FactoryManagementSystem.Controllers
 
                 var (o, r) = outputByDate.TryGetValue(d, out var v) ? v : (0, 0);
 
-                perDay[d] = new LineTotals(
-                    tailorsPresent, othersPresent, tailorsPresent + othersPresent,
-                    absent, unknown, lentOut, borrowedIn, o, r, canEstimate,
-                    // One day, so one or none - and the trend page's own
-                    // threshold for a day worked is attendance, same as
-                    // the count this feeds.
-                    tailorsPresent + othersPresent > 0 ? 1 : 0,
-                    samForDay == null ? null : Math.Round(o * samForDay.Value, 2));
+                perDay[d] = new LineRun(
+                    new LineTotals(
+                        tailorsPresent, othersPresent, tailorsPresent + othersPresent,
+                        absent, unknown, lentOut, borrowedIn, o, r, canEstimate,
+                        // One day, so one or none - and the trend page's own
+                        // threshold for a day worked is attendance, same as
+                        // the count this feeds.
+                        tailorsPresent + othersPresent > 0 ? 1 : 0,
+                        samForDay == null ? null : Math.Round(o * samForDay.Value, 2)),
+                    // The CC and the SAM this day's figures were worked
+                    // out from, carried out with them. They were being
+                    // left behind, and the sheet then labelled every day
+                    // of a month with the style the line happens to be
+                    // running this morning.
+                    onDay?.CcNo,
+                    samForDay);
             }
 
             return perDay;
         }
+
+        /// One line over one day or one period: the figures, and what
+        /// the line was running while it made them.
+        ///
+        /// The second half used to be left behind, and the sheet then
+        /// took the CC and the SAM off today's allocation instead - so
+        /// last month's report labelled every line with the style it
+        /// happens to be running this morning.
+        private sealed record LineRun(LineTotals Totals, string? CcNo, double? Sam);
 
         private const double WorkingMinutesPerDay = 480;
 
@@ -2613,7 +2638,7 @@ namespace FactoryManagementSystem.Controllers
         /// per-day endpoints use: payroll first, this app's own attendance
         /// when payroll has not posted and a supervisor marked something,
         /// and nothing inferred from silence.
-        private async Task<LineTotals> AggregateLineOverDaysAsync(
+        private async Task<LineRun> AggregateLineOverDaysAsync(
             int lineId,
             LineContext context,
             List<DateTime> days,
@@ -2649,6 +2674,14 @@ namespace FactoryManagementSystem.Controllers
             var anyEstimated = false;
             var daysWorked = 0;
 
+            // Which CC the line actually ran, and for how many days of
+            // this period. The figures were already worked out day by
+            // day at each day's own SAM; it was only the label on them
+            // that came off today's allocation, so a sheet for last
+            // month said every line was running what it is running this
+            // morning.
+            var ranCc = new Dictionary<string, (int Days, DateTime Last, double? Sam)>();
+
             foreach (var d in days)
             {
                 // The line as it stood THAT day - who was on it and what
@@ -2683,7 +2716,21 @@ namespace FactoryManagementSystem.Controllers
                 un += unknown;
                 lo += lentOut;
                 bi += borrowedIn;
-                if (tailorsPresent + othersPresent > 0) daysWorked++;
+                if (tailorsPresent + othersPresent > 0)
+                {
+                    daysWorked++;
+
+                    // Days the line was actually manned, not days a
+                    // layout merely existed: a style left allocated over
+                    // a shutdown should not out-vote the one the floor
+                    // spent the month sewing.
+                    var cc = onDay?.CcNo;
+                    if (!string.IsNullOrWhiteSpace(cc))
+                    {
+                        var seen = ranCc.GetValueOrDefault(cc!);
+                        ranCc[cc!] = (seen.Days + 1, d, samForDay ?? seen.Sam);
+                    }
+                }
 
                 var (o, r) = outputByDate.TryGetValue(d, out var v) ? v : (0, 0);
                 output += o;
@@ -2701,9 +2748,23 @@ namespace FactoryManagementSystem.Controllers
                 }
             }
 
-            return new LineTotals(
-                tp, op, tp + op, ab, un, lo, bi, output, rej, anyEstimated,
-                daysWorked, anySam ? Math.Round(earned, 2) : null);
+            // The one it ran most of, and on a tie the later one, so a
+            // single date is simply that date's CC and a changeover
+            // reads as the style the period mostly belonged to.
+            var ran = ranCc.Count == 0
+                ? ((string?)null, (double?)null)
+                : ranCc
+                    .OrderByDescending(x => x.Value.Days)
+                    .ThenByDescending(x => x.Value.Last)
+                    .Select(x => ((string?)x.Key, x.Value.Sam))
+                    .First();
+
+            return new LineRun(
+                new LineTotals(
+                    tp, op, tp + op, ab, un, lo, bi, output, rej, anyEstimated,
+                    daysWorked, anySam ? Math.Round(earned, 2) : null),
+                ran.Item1,
+                ran.Item2);
         }
 
         /// The production report for every line at once.

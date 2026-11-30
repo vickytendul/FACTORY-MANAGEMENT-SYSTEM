@@ -87,10 +87,17 @@ namespace FactoryManagementSystem.Services.Downtime
         /// [RunStart] is the day the count runs from - the first day the
         /// line produced on this style. [CcStart] is the day the style
         /// went on it, which is earlier by however long the changeover
-        /// took, and is carried so the screen can say so.
+        /// took.
+        ///
+        /// [SetupDays] is that changeover in working days: how long the
+        /// line was being set up before it made anything. While it is
+        /// still being set up, that stretch runs to today and
+        /// [Producing] is false - the line is on the sheet with no run
+        /// days yet rather than missing from it, because a line being
+        /// changed over is a thing the floor wants to see.
         public sealed record LineRunDays(
             int LineId, int NoOfDays, int Counted, DateTime RunStart, bool Seeded,
-            DateTime CcStart);
+            DateTime CcStart, int SetupDays, bool Producing);
 
         /// The day count for every line that was running on [asOf].
         ///
@@ -226,12 +233,24 @@ namespace FactoryManagementSystem.Services.Downtime
                     ? seed.Value + WorkingDays(seed.Day.AddDays(1), day, holidays)
                     : counted;
 
-                if (count > 0)
+                // How long the changeover took, in working days: up to
+                // the day before output started, or up to today while it
+                // is still going on.
+                var setupTo = producingYet ? start.AddDays(-1) : day;
+                var setupDays = WorkingDays(ccStart[lineId], setupTo, holidays);
+
+                // A line still being set up stays on the sheet with no
+                // run days rather than dropping off it. Nought days is a
+                // real answer for a line that has not started, and the
+                // changeover beside it says why.
+                if (count > 0 || !producingYet)
                     result[lineId] = new LineRunDays(
                         lineId, count, counted,
                         producingYet ? start : ccStart[lineId],
                         seeded,
-                        ccStart[lineId]);
+                        ccStart[lineId],
+                        setupDays,
+                        producingYet);
             }
 
             return result;

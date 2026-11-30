@@ -105,8 +105,14 @@ namespace FactoryManagementSystem.Controllers
                         counted = v.Counted,
                         runStart = v.RunStart.ToString("yyyy-MM-dd"),
                         // When the style went on, which is earlier than
-                        // runStart by however long the changeover took.
+                        // runStart by however long the changeover took,
+                        // and that changeover in working days.
                         ccStart = v.CcStart.ToString("yyyy-MM-dd"),
+                        setupDays = v.SetupDays,
+                        // False while the line is still being changed
+                        // over: it is on the sheet, with no run days
+                        // yet and a setup count instead.
+                        producing = v.Producing,
                         seeded = v.Seeded,
                     }));
             }

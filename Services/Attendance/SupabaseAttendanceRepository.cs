@@ -1,4 +1,6 @@
 using FactoryManagementSystem.Entities;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Primitives;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -25,8 +27,14 @@ namespace FactoryManagementSystem.Services.Attendance
     public sealed class SupabaseAttendanceRepository : IAttendanceRepository
     {
         private readonly NpgsqlDataSource _dataSource;
+        private readonly IMemoryCache _cache;
 
-        public SupabaseAttendanceRepository(NpgsqlDataSource dataSource) => _dataSource = dataSource;
+        public SupabaseAttendanceRepository(
+            NpgsqlDataSource dataSource, IMemoryCache cache)
+        {
+            _dataSource = dataSource;
+            _cache = cache;
+        }
 
         private static int NormalizeLayoutNo(int layoutNo) => layoutNo <= 0 ? 1 : layoutNo;
 
@@ -87,10 +95,103 @@ namespace FactoryManagementSystem.Services.Attendance
             new(name, NpgsqlDbType.TimestampTz)
             { Value = DateTime.SpecifyKind(value, DateTimeKind.Utc) };
 
-        // No cache here on purpose - Postgres serves an indexed query on a
-        // few hundred rows without the billed-read pressure that makes the
-        // Firestore path cache, and a second cache layer would only add a
-        // way for the two stores to disagree.
+        // ── closed days ──────────────────────────────────────────────────
+        //
+        // A day that has ended does not change. The third of November will
+        // read the same this afternoon as it did this morning and as it
+        // will next March, so a month's report re-reading it every five
+        // minutes is re-reading a fact.
+        //
+        // So: rows for days before today are kept, rows for today never
+        // are. A supervisor marking attendance sees their own marking at
+        // once, which is the whole reason today is excluded; everything
+        // behind it is history and is served from memory.
+        //
+        // It was uncached altogether, on the grounds that Postgres is not
+        // billed per row the way Firestore is. True of the query time and
+        // false of the bill: this plan is billed for what it SENDS, and
+        // the reports are the biggest senders there are.
+        //
+        // Kept per day and per caller's own question - this line's rows,
+        // or these replacement codes' - so nothing is ever fetched that
+        // was not asked for. The alternative, holding whole days of the
+        // factory, would read twelve times what a single line's page
+        // needs on the chance that ten other lines ask next.
+        private static readonly TimeSpan ClosedDayTtl = TimeSpan.FromHours(2);
+
+        /// Dropped wholesale whenever anybody writes attendance, so a
+        /// correction to last week is visible immediately rather than
+        /// within the window. One token for every entry this repository
+        /// holds - IMemoryCache cannot forget by prefix, and cancelling
+        /// is how it is asked to.
+        private static CancellationTokenSource _held = new();
+
+        /// Today in UTC, which is never ahead of the factory's own date:
+        /// IST is UTC+5:30, so a day this calls closed has certainly
+        /// closed on the floor. Erring that way costs one uncached read
+        /// and the other way would serve a running day as history.
+        private static DateTime TodayUtc => DateTime.UtcNow.Date;
+
+        private static DateTime Utc(DateTime d) =>
+            DateTime.SpecifyKind(d.Date, DateTimeKind.Utc);
+
+        /// Serves whichever of [utcDates] are closed and already held,
+        /// asks [fetch] for the rest in one go, and keeps the closed days
+        /// among them.
+        ///
+        /// [scope] is what makes this question different from another
+        /// about the same day - a line id, or a set of codes. Two callers
+        /// asking different things about 3 Nov must not be handed each
+        /// other's rows.
+        private async Task<List<AttendanceTransaction>> HeldByDayAsync(
+            string scope,
+            IEnumerable<DateTime> utcDates,
+            Func<DateTime[], Task<List<AttendanceTransaction>>> fetch)
+        {
+            var days = utcDates.Select(Utc).Distinct().ToList();
+            if (days.Count == 0) return new List<AttendanceTransaction>();
+
+            var today = TodayUtc;
+            var result = new List<AttendanceTransaction>();
+            var wanted = new List<DateTime>();
+
+            foreach (var d in days)
+            {
+                if (d < today
+                    && _cache.TryGetValue(HeldKey(scope, d), out List<AttendanceTransaction>? hit)
+                    && hit != null)
+                {
+                    result.AddRange(hit);
+                }
+                else
+                {
+                    wanted.Add(d);
+                }
+            }
+
+            if (wanted.Count == 0) return result;
+
+            var rows = await fetch(wanted.ToArray());
+            result.AddRange(rows);
+
+            foreach (var d in wanted)
+            {
+                if (d >= today) continue;
+
+                // An empty day is kept too. A line that did not run on a
+                // Sunday would otherwise be asked about for ever.
+                _cache.Set(
+                    HeldKey(scope, d),
+                    rows.Where(r => Utc(r.AttendanceDate) == d).ToList(),
+                    new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = ClosedDayTtl }
+                        .AddExpirationToken(new CancellationChangeToken(_held.Token)));
+            }
+
+            return result;
+        }
+
+        private static string HeldKey(string scope, DateTime day) =>
+            $"supabase_attendance/{scope}/{day:yyyyMMdd}";
 
         public Task<List<AttendanceTransaction>> GetForLineDateAsync(int lineId, int ccId, DateTime utcDate) =>
             QueryAsync(Cols + " where line_id = @l and cc_id = @c and attendance_date = @d",
@@ -112,15 +213,17 @@ namespace FactoryManagementSystem.Services.Attendance
         }
 
         public Task<List<AttendanceTransaction>> GetForLineDatesAsync(
-            int lineId, IEnumerable<DateTime> utcDates)
-        {
-            var dates = utcDates.Select(d => DateTime.SpecifyKind(d, DateTimeKind.Utc))
-                .Distinct().ToArray();
-            if (dates.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
-            return QueryAsync(Cols + " where line_id = @l and attendance_date = any(@d)",
-                new NpgsqlParameter("l", lineId),
-                new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz) { Value = dates });
-        }
+            int lineId, IEnumerable<DateTime> utcDates) =>
+            HeldByDayAsync(
+                $"line:{lineId}",
+                utcDates,
+                days => QueryAsync(
+                    Cols + " where line_id = @l and attendance_date = any(@d)",
+                    new NpgsqlParameter("l", lineId),
+                    new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
+                    {
+                        Value = days,
+                    }));
 
         public Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
@@ -129,22 +232,44 @@ namespace FactoryManagementSystem.Services.Attendance
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (codes.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
 
-            var dates = utcDates.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
-                .Distinct().ToArray();
-            if (dates.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
+            // The codes are a line's own people and change only when the
+            // allocation does, so the same line asks the same question
+            // day after day. Hashed rather than spelled out: fifty
+            // employee codes do not belong in a cache key, and a layout
+            // change simply yields a different one.
+            var scope = "codes:" + CodesKey(codes);
 
-            return QueryAsync(
-                Cols + " where replacement_employee_code = any(@c)"
-                     + " and attendance_date = any(@d)",
-                new NpgsqlParameter("c", codes),
-                new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
-                {
-                    Value = dates,
-                });
+            return HeldByDayAsync(
+                scope,
+                utcDates,
+                days => QueryAsync(
+                    Cols + " where replacement_employee_code = any(@c)"
+                         + " and attendance_date = any(@d)",
+                    new NpgsqlParameter("c", codes),
+                    new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
+                    {
+                        Value = days,
+                    }));
         }
 
-        // Nothing to invalidate - there is no cache in this implementation.
-        public void InvalidateCache() { }
+        private static string CodesKey(string[] codes)
+        {
+            var ordered = string.Join(
+                ",", codes.Select(c => c.ToUpperInvariant()).OrderBy(c => c, StringComparer.Ordinal));
+            var hash = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(ordered));
+            return Convert.ToHexString(hash, 0, 8);
+        }
+
+        /// Called after every write. Everything held is dropped, so a
+        /// correction to a day that has already closed shows up at once
+        /// instead of within the window.
+        public void InvalidateCache()
+        {
+            var old = Interlocked.Exchange(ref _held, new CancellationTokenSource());
+            old.Cancel();
+            old.Dispose();
+        }
 
         public async Task<int> ApplyAsync(AttendancePlan plan, bool allowCreate)
         {
@@ -236,6 +361,12 @@ namespace FactoryManagementSystem.Services.Attendance
             }
 
             await tx.CommitAsync();
+
+            // Here and not only in the controller: a write that forgets
+            // to drop what is held is a report that goes on showing the
+            // day as it was before the correction, and the one place
+            // that cannot forget is the one doing the writing.
+            InvalidateCache();
             return touched;
         }
 

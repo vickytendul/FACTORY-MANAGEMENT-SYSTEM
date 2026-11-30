@@ -13,8 +13,15 @@ namespace FactoryManagementSystem.Services.Downtime
     /// which had run for three weeks - its first. A number nobody can
     /// keep is a number nobody keeps.
     ///
-    /// So it is counted instead. The count runs from the day the line
-    /// took on its current CC and moves on by one each working day;
+    /// So it is counted instead. The count runs from the first day the
+    /// line PRODUCED anything on its current CC - not the day the style
+    /// was set on it. Setting a style up takes a day or two before a
+    /// garment comes off the end, and the floor has never counted those
+    /// days: day one is the day output started. Before that the line has
+    /// no number of days at all, which is the honest answer and the one
+    /// the screen already knows how to leave blank.
+    ///
+    /// From there it moves on by one each working day;
     /// Sundays and declared factory holidays do not move it. The floor
     /// can still write a figure down, and from then on the count runs on
     /// from THEIRS rather than from its own - one correction, not a
@@ -31,6 +38,7 @@ namespace FactoryManagementSystem.Services.Downtime
     {
         private readonly ILayoutRepository _layouts;
         private readonly LineTargetRepository _targets;
+        private readonly ProductionLineService _production;
         private readonly NpgsqlDataSource? _dataSource;
         private readonly IMemoryCache _cache;
         private readonly ILogger<LineRunDayCounter> _log;
@@ -50,12 +58,14 @@ namespace FactoryManagementSystem.Services.Downtime
         public LineRunDayCounter(
             ILayoutRepository layouts,
             LineTargetRepository targets,
+            ProductionLineService production,
             IMemoryCache cache,
             ILogger<LineRunDayCounter> log,
             NpgsqlDataSource? dataSource = null)
         {
             _layouts = layouts;
             _targets = targets;
+            _production = production;
             _cache = cache;
             _log = log;
             _dataSource = dataSource;
@@ -74,8 +84,13 @@ namespace FactoryManagementSystem.Services.Downtime
         /// the two side by side where they differ: the floor's figure
         /// is the one that is printed, and seeing what it is being
         /// preferred to is how a slip gets noticed the same day.
+        /// [RunStart] is the day the count runs from - the first day the
+        /// line produced on this style. [CcStart] is the day the style
+        /// went on it, which is earlier by however long the changeover
+        /// took, and is carried so the screen can say so.
         public sealed record LineRunDays(
-            int LineId, int NoOfDays, int Counted, DateTime RunStart, bool Seeded);
+            int LineId, int NoOfDays, int Counted, DateTime RunStart, bool Seeded,
+            DateTime CcStart);
 
         /// The day count for every line that was running on [asOf].
         ///
@@ -108,10 +123,57 @@ namespace FactoryManagementSystem.Services.Downtime
                 runStart[lineId] = start;
             }
 
+            // ── where the counting actually starts ───────────────────
+            //
+            // Not the day the style went on the line: the day it first
+            // produced something on it. A changeover takes a day or two
+            // before a garment comes off the end, and nobody on the
+            // floor has ever counted those as day one and day two.
+            //
+            // A line still setting up has no first day yet, so it has no
+            // number of days - it drops out below rather than reading
+            // one, which would be a day it has not worked.
+            var ccStart = new Dictionary<int, DateTime>(runStart);
+            var earliestCc = ccStart.Values.Min();
+
+            Dictionary<int, HashSet<DateTime>> producing;
+            try
+            {
+                producing = await _production.ProducingDaysAsync(earliestCc, day);
+            }
+            catch (Exception ex)
+            {
+                // The vendor is unreachable. Counting from the day the
+                // style went on is the old answer and is too high by the
+                // changeover - better than no column at all, and it
+                // rights itself on the next read.
+                _log.LogWarning(ex, "Production days could not be read for the run count");
+                producing = new Dictionary<int, HashSet<DateTime>>();
+            }
+
+            foreach (var (lineId, start) in ccStart)
+            {
+                if (!producing.TryGetValue(lineId, out var made))
+                {
+                    // Nothing known either way. Leave the start where it
+                    // was rather than deciding the line has not run.
+                    continue;
+                }
+
+                var first = made.Where(d => d >= start && d <= day)
+                    .DefaultIfEmpty(DateTime.MinValue)
+                    .Min();
+
+                runStart[lineId] = first == DateTime.MinValue
+                    ? DateTime.MaxValue      // set up, not yet producing
+                    : first;
+            }
+
             // One read for every line's seeds at once. The earliest run
             // start bounds it; a line whose run began later simply has
             // nothing to find in the days before its own.
-            var earliest = runStart.Values.Min();
+            var earliest = runStart.Values.Where(d => d != DateTime.MaxValue)
+                .DefaultIfEmpty(day).Min();
             List<LineTarget> typed;
             try
             {
@@ -138,11 +200,20 @@ namespace FactoryManagementSystem.Services.Downtime
             var result = new Dictionary<int, LineRunDays>();
             foreach (var (lineId, start) in runStart)
             {
-                // Day one is the first working day of the run. This is
-                // the answer where nobody has written one down, and the
-                // one the floor's figure is preferred to where they
-                // have.
-                var counted = WorkingDays(start, day, holidays);
+                // Still in changeover: the style is on the line and
+                // nothing has come off it yet. No count, rather than a
+                // one that would be a day it has not worked.
+                //
+                // A figure somebody typed still stands, below - if the
+                // floor says this is day three they are counting
+                // something, and it is not this code's place to argue.
+                var producingYet = start != DateTime.MaxValue;
+
+                // Day one is the first working day the line produced.
+                // This is the answer where nobody has written one down,
+                // and the one the floor's figure is preferred to where
+                // they have.
+                var counted = producingYet ? WorkingDays(start, day, holidays) : 0;
 
                 // The floor's figure wins, whatever it says. They are
                 // the ones standing on the line, and a count that
@@ -157,7 +228,10 @@ namespace FactoryManagementSystem.Services.Downtime
 
                 if (count > 0)
                     result[lineId] = new LineRunDays(
-                        lineId, count, counted, start, seeded);
+                        lineId, count, counted,
+                        producingYet ? start : ccStart[lineId],
+                        seeded,
+                        ccStart[lineId]);
             }
 
             return result;

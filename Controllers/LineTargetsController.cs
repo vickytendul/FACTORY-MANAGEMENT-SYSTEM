@@ -80,10 +80,12 @@ namespace FactoryManagementSystem.Controllers
         // GET: api/LineTargets/day-count?asOf=2026-11-25
         //
         // How many days each line has been running its current style, as
-        // at that date. Counted from the day the line took the style on,
-        // one per working day - Sundays and declared holidays do not
-        // move it - and running on from the floor's own figure where one
-        // was written down. See LineRunDayCounter.
+        // at that date. Counted from the first day it PRODUCED on that
+        // style - a changeover takes a day or two before a garment comes
+        // off the end, and nobody counts those - one per working day,
+        // Sundays and declared holidays not moving it, running on from
+        // the floor's own figure where one was written down. See
+        // LineRunDayCounter.
         //
         // Today when no date is given. A line not running that day is
         // absent from the answer rather than nought.
@@ -102,6 +104,9 @@ namespace FactoryManagementSystem.Controllers
                         noOfDays = v.NoOfDays,
                         counted = v.Counted,
                         runStart = v.RunStart.ToString("yyyy-MM-dd"),
+                        // When the style went on, which is earlier than
+                        // runStart by however long the changeover took.
+                        ccStart = v.CcStart.ToString("yyyy-MM-dd"),
                         seeded = v.Seeded,
                     }));
             }

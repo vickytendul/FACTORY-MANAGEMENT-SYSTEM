@@ -94,6 +94,76 @@ namespace FactoryManagementSystem.Services
         /// Line numbers reported for [date], ascending.
         public async Task<List<int>> GetLineNumbersAsync(DateTime date) =>
             (await GetProductionAsync(date)).Keys.ToList();
+
+        /// Which days each line produced anything across a range, in one
+        /// vendor call.
+        ///
+        /// Asking day by day would be one call per day; the report
+        /// returns a row per day already, so the range costs what a
+        /// single day costs. Only "did it produce" is kept - the
+        /// quantity is somebody else's question - so a line that made
+        /// nothing simply has no entry for that day.
+        public async Task<Dictionary<int, HashSet<DateTime>>> ProducingDaysAsync(
+            DateTime from, DateTime to)
+        {
+            var f = from.Date;
+            var t = to.Date;
+            if (t < f) (f, t) = (t, f);
+
+            var cacheKey = $"ProducingDays::{f:yyyyMMdd}::{t:yyyyMMdd}";
+            if (_cache.TryGetValue(cacheKey, out Dictionary<int, HashSet<DateTime>>? hit)
+                && hit != null)
+            {
+                return hit;
+            }
+
+            var byLine = new Dictionary<int, HashSet<DateTime>>();
+            try
+            {
+                var rows = await _companyApiClient.FetchSewingProductionReportAsync(
+                    new SewingProdReptRequest
+                    {
+                        FDate = CompanyApiClient.FormatDate(f),
+                        TDate = CompanyApiClient.FormatDate(t),
+                        Line_No = 0,
+                        CC_No = "-",
+                        Unit_Code = UnitCode,
+                    });
+
+                foreach (var row in rows)
+                {
+                    // The vendor repeats every row under a "9999-01-01"
+                    // sentinel date; a range outside the one asked for
+                    // drops it without knowing anything about it.
+                    if (!DateTime.TryParse(row.EffectFrom, out var on)) continue;
+                    var day = on.Date;
+                    if (day < f || day > t) continue;
+
+                    // Rejects are not production. A day that made nothing
+                    // but was marked for rejects did not run the style.
+                    if (string.Equals(row.Type, "REJ", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    foreach (var (key, value) in row.Operations)
+                    {
+                        if (!int.TryParse(key, out var lineNo) || lineNo <= 0) continue;
+                        if ((double)value <= 0) continue;
+
+                        if (!byLine.TryGetValue(lineNo, out var days))
+                            byLine[lineNo] = days = new HashSet<DateTime>();
+                        days.Add(day);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through with whatever was parsed - see
+                // GetProductionAsync, which answers the same way.
+            }
+
+            _cache.Set(cacheKey, byLine, CacheTtl);
+            return byLine;
+        }
     }
 
     /// One line's production for a day.

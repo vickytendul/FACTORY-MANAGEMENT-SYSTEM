@@ -36,6 +36,15 @@ namespace FactoryManagementSystem.Services.Attendance
 
         private static string Key(AttendanceTransaction a) => a.FirestoreId;
 
+        /// The same two, for the narrow shape the reports read. Every
+        /// field it has is compared, which is the whole of it.
+        private static string MarkKey(AttendanceMark m) => m.FirestoreId;
+
+        private static string MarkPrint(AttendanceMark m) => string.Join('\u0001',
+            m.LineId, m.EmployeeCode, m.AttendanceStatus,
+            m.ReplacementEmployeeCode ?? string.Empty,
+            m.AttendanceDate.ToString("O"), m.LayoutMasterId);
+
         private static string Print(AttendanceTransaction a) => string.Join('\u0001',
             a.ZoneId, a.ZoneName, a.LineId, a.LineName, a.CCId, a.CCNo, a.LayoutNo,
             a.LayoutMasterId, a.OperationId, a.OperationName, a.EmployeeCode, a.EmployeeName,
@@ -48,22 +57,29 @@ namespace FactoryManagementSystem.Services.Attendance
             a.MarkedDateTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffff"),
             a.MarkedBy ?? "<NULL>");
 
-        private async Task<List<AttendanceTransaction>> CompareAsync(
+        /// Compares whatever shape the two stores were asked for. The
+        /// reports ask for an AttendanceMark and everything else for a
+        /// whole AttendanceTransaction, and both are worth comparing
+        /// while a migration is being watched - so the key and the
+        /// printed form come in rather than being assumed.
+        private async Task<List<T>> CompareAsync<T>(
             string op,
-            Task<List<AttendanceTransaction>> primaryTask,
-            Func<Task<List<AttendanceTransaction>>> secondary)
+            Task<List<T>> primaryTask,
+            Func<Task<List<T>>> secondary,
+            Func<T, string> key,
+            Func<T, string> print)
         {
             var primary = await primaryTask;
             try
             {
                 var other = await secondary();
-                var a = primary.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
-                var b = other.GroupBy(Key).ToDictionary(g => g.Key, g => g.First());
+                var a = primary.GroupBy(key).ToDictionary(g => g.Key, g => g.First());
+                var b = other.GroupBy(key).ToDictionary(g => g.Key, g => g.First());
 
                 var missing = a.Keys.Except(b.Keys).ToList();
                 var extra = b.Keys.Except(a.Keys).ToList();
                 var differing = a.Keys.Intersect(b.Keys)
-                    .Where(k => Print(a[k]) != Print(b[k])).ToList();
+                    .Where(k => print(a[k]) != print(b[k])).ToList();
 
                 if (missing.Count > 0 || extra.Count > 0 || differing.Count > 0)
                     _log.LogWarning(
@@ -87,11 +103,11 @@ namespace FactoryManagementSystem.Services.Attendance
         public Task<List<AttendanceTransaction>> GetForLineDateAsync(int lineId, int ccId, DateTime utcDate) =>
             CompareAsync($"GetForLineDate:{lineId}/{ccId}/{utcDate:yyyy-MM-dd}",
                 _firebase.GetForLineDateAsync(lineId, ccId, utcDate),
-                () => _supabase.GetForLineDateAsync(lineId, ccId, utcDate));
+                () => _supabase.GetForLineDateAsync(lineId, ccId, utcDate), Key, Print);
 
         public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate) =>
             CompareAsync($"GetForDate:{utcDate:yyyy-MM-dd}",
-                _firebase.GetForDateAsync(utcDate), () => _supabase.GetForDateAsync(utcDate));
+                _firebase.GetForDateAsync(utcDate), () => _supabase.GetForDateAsync(utcDate), Key, Print);
 
         public Task<List<AttendanceTransaction>> GetByReplacementCodesAsync(
             DateTime utcDate, IEnumerable<string> replacementCodes)
@@ -99,26 +115,28 @@ namespace FactoryManagementSystem.Services.Attendance
             var codes = replacementCodes.ToList();
             return CompareAsync($"GetByReplacementCodes:{utcDate:yyyy-MM-dd}/{codes.Count}",
                 _firebase.GetByReplacementCodesAsync(utcDate, codes),
-                () => _supabase.GetByReplacementCodesAsync(utcDate, codes));
+                () => _supabase.GetByReplacementCodesAsync(utcDate, codes), Key, Print);
         }
 
-        public Task<List<AttendanceTransaction>> GetForLineDatesAsync(
+        public Task<List<AttendanceMark>> GetForLineDatesAsync(
             int lineId, IEnumerable<DateTime> utcDates)
         {
             var dates = utcDates.ToList();
             return CompareAsync($"GetForLineDates:{lineId}/{dates.Count}",
                 _firebase.GetForLineDatesAsync(lineId, dates),
-                () => _supabase.GetForLineDatesAsync(lineId, dates));
+                () => _supabase.GetForLineDatesAsync(lineId, dates),
+                MarkKey, MarkPrint);
         }
 
-        public Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+        public Task<List<AttendanceMark>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes.ToList();
             var dates = utcDates.ToList();
             return CompareAsync($"GetByReplacementCodesForDates:{codes.Count}/{dates.Count}",
                 _firebase.GetByReplacementCodesForDatesAsync(codes, dates),
-                () => _supabase.GetByReplacementCodesForDatesAsync(codes, dates));
+                () => _supabase.GetByReplacementCodesForDatesAsync(codes, dates),
+                MarkKey, MarkPrint);
         }
 
         public void InvalidateCache()

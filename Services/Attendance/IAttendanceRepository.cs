@@ -26,7 +26,11 @@ namespace FactoryManagementSystem.Services.Attendance
 
         /// One line's rows across a range of dates. Used by the Line Summary
         /// "borrowed in" half.
-        Task<List<AttendanceTransaction>> GetForLineDatesAsync(int lineId, IEnumerable<DateTime> utcDates);
+        ///
+        /// An [AttendanceMark] and not the whole row: these two are the
+        /// reports' readers and the reports read six columns of
+        /// twenty-three. See AttendanceMark.
+        Task<List<AttendanceMark>> GetForLineDatesAsync(int lineId, IEnumerable<DateTime> utcDates);
 
         /// Rows on any line, across these dates, naming one of these
         /// employees as the replacement. The Line Summary "lent out" half.
@@ -37,7 +41,7 @@ namespace FactoryManagementSystem.Services.Attendance
         /// line's lent-out pass was reading the whole history of those
         /// codes to use a fortnight of it. Sixty-eight thousand calls
         /// against the widest table in the database.
-        Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+        Task<List<AttendanceMark>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates);
 
         void InvalidateCache();

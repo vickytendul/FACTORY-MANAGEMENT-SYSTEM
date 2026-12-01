@@ -1044,15 +1044,15 @@ namespace FactoryManagementSystem.Controllers
         /// A controller is built per request, so this lives and dies
         /// with one, the same as [_borrowClaim] beside it. Nothing
         /// writes attendance in the middle of reading it.
-        private readonly Dictionary<string, List<AttendanceTransaction>> _lineDateRows = new();
+        private readonly Dictionary<string, List<AttendanceMark>> _lineDateRows = new();
 
-        private async Task<List<AttendanceTransaction>> LineDateRowsAsync(
+        private async Task<List<AttendanceMark>> LineDateRowsAsync(
             int lineId, IEnumerable<DateTime> utcDates)
         {
             var days = utcDates
                 .Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
                 .Distinct().OrderBy(d => d).ToList();
-            if (days.Count == 0) return new List<AttendanceTransaction>();
+            if (days.Count == 0) return new List<AttendanceMark>();
 
             var key = lineId + ":" + string.Join(
                 ",", days.Select(d => d.ToString("yyyyMMdd")));

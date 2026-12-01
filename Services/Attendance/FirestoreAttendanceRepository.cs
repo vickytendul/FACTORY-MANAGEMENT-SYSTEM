@@ -47,11 +47,16 @@ namespace FactoryManagementSystem.Services.Attendance
             return found;
         }
 
-        public async Task<List<AttendanceTransaction>> GetForLineDatesAsync(
+        /// Firestore charges for documents and hands back whole ones
+        /// whatever is asked for, so the narrowing that saves the
+        /// Supabase path its bytes saves this one nothing. It maps to
+        /// the same record anyway, because the two have to answer the
+        /// same shape.
+        public async Task<List<AttendanceMark>> GetForLineDatesAsync(
             int lineId, IEnumerable<DateTime> utcDates)
         {
             var dates = utcDates.Distinct().ToList();
-            var found = new List<AttendanceTransaction>();
+            var found = new List<AttendanceMark>();
 
             const int chunkSize = 30;
             for (int i = 0; i < dates.Count; i += chunkSize)
@@ -61,17 +66,27 @@ namespace FactoryManagementSystem.Services.Attendance
                     .WhereIn(nameof(AttendanceTransaction.AttendanceDate), chunk)
                     .WhereEqualTo(nameof(AttendanceTransaction.LineId), lineId)
                     .GetSnapshotAsync();
-                found.AddRange(snapshot.Documents.Select(d => d.ConvertTo<AttendanceTransaction>()));
+                found.AddRange(snapshot.Documents
+                    .Select(d => Mark(d.ConvertTo<AttendanceTransaction>())));
             }
             return found;
         }
+
+        private static AttendanceMark Mark(AttendanceTransaction t) => new(
+            t.FirestoreId,
+            t.LineId,
+            t.EmployeeCode,
+            t.AttendanceStatus,
+            t.ReplacementEmployeeCode,
+            t.AttendanceDate,
+            t.LayoutMasterId);
 
         /// The dates are applied here rather than in the query, because
         /// Firestore allows one WhereIn per query and the codes have it.
         /// The Supabase side bounds both in SQL, which is the whole point
         /// of the change; this keeps the legacy path answering the same
         /// thing.
-        public async Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+        public async Task<List<AttendanceMark>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes
@@ -80,9 +95,9 @@ namespace FactoryManagementSystem.Services.Attendance
 
             var wanted = new HashSet<DateTime>(
                 utcDates.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc)));
-            if (wanted.Count == 0) return new List<AttendanceTransaction>();
+            if (wanted.Count == 0) return new List<AttendanceMark>();
 
-            var found = new List<AttendanceTransaction>();
+            var found = new List<AttendanceMark>();
 
             const int chunkSize = 30;
             for (int i = 0; i < codes.Count; i += chunkSize)
@@ -94,7 +109,8 @@ namespace FactoryManagementSystem.Services.Attendance
                 found.AddRange(snapshot.Documents
                     .Select(d => d.ConvertTo<AttendanceTransaction>())
                     .Where(t => wanted.Contains(
-                        DateTime.SpecifyKind(t.AttendanceDate.Date, DateTimeKind.Utc))));
+                        DateTime.SpecifyKind(t.AttendanceDate.Date, DateTimeKind.Utc)))
+                    .Select(Mark));
             }
             return found;
         }

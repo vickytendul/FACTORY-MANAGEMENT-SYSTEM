@@ -81,6 +81,35 @@ namespace FactoryManagementSystem.Services.Attendance
             MarkedBy = r.IsDBNull(22) ? null : r.GetString(22),
         };
 
+        /// The six columns the reports read, and the id the dual-read
+        /// comparison keys on. Seven of twenty-three: the rest were
+        /// being sent across the wire and dropped in memory.
+        private const string MarkCols = """
+            select firebase_doc_id, line_id, employee_code, attendance_status,
+                   replacement_employee_code, attendance_date, layout_master_id
+            from public.attendance_transactions
+            """;
+
+        private static AttendanceMark ReadMark(NpgsqlDataReader r) => new(
+            r.GetString(0),
+            r.GetInt32(1),
+            r.GetString(2),
+            r.GetString(3),
+            r.IsDBNull(4) ? null : r.GetString(4),
+            r.GetFieldValue<DateTimeOffset>(5).UtcDateTime,
+            r.GetInt32(6));
+
+        private async Task<List<AttendanceMark>> MarksAsync(
+            string sql, params NpgsqlParameter[] ps)
+        {
+            await using var cmd = _dataSource.CreateCommand(sql);
+            foreach (var p in ps) cmd.Parameters.Add(p);
+            await using var r = await cmd.ExecuteReaderAsync();
+            var list = new List<AttendanceMark>();
+            while (await r.ReadAsync()) list.Add(ReadMark(r));
+            return list;
+        }
+
         private async Task<List<AttendanceTransaction>> QueryAsync(
             string sql, params NpgsqlParameter[] ps)
         {
@@ -153,22 +182,22 @@ namespace FactoryManagementSystem.Services.Attendance
         /// about the same day - a line id, or a set of codes. Two callers
         /// asking different things about 3 Nov must not be handed each
         /// other's rows.
-        private async Task<List<AttendanceTransaction>> HeldByDayAsync(
+        private async Task<List<AttendanceMark>> HeldByDayAsync(
             string scope,
             IEnumerable<DateTime> utcDates,
-            Func<DateTime[], Task<List<AttendanceTransaction>>> fetch)
+            Func<DateTime[], Task<List<AttendanceMark>>> fetch)
         {
             var days = utcDates.Select(Utc).Distinct().ToList();
-            if (days.Count == 0) return new List<AttendanceTransaction>();
+            if (days.Count == 0) return new List<AttendanceMark>();
 
             var today = TodayUtc;
-            var result = new List<AttendanceTransaction>();
+            var result = new List<AttendanceMark>();
             var wanted = new List<DateTime>();
 
             foreach (var d in days)
             {
                 if (d < today
-                    && _cache.TryGetValue(HeldKey(scope, d), out List<AttendanceTransaction>? hit)
+                    && _cache.TryGetValue(HeldKey(scope, d), out List<AttendanceMark>? hit)
                     && hit != null)
                 {
                     result.AddRange(hit);
@@ -222,25 +251,25 @@ namespace FactoryManagementSystem.Services.Attendance
                 Ts("d", utcDate), new NpgsqlParameter("c", codes));
         }
 
-        public Task<List<AttendanceTransaction>> GetForLineDatesAsync(
+        public Task<List<AttendanceMark>> GetForLineDatesAsync(
             int lineId, IEnumerable<DateTime> utcDates) =>
             HeldByDayAsync(
                 $"line:{lineId}",
                 utcDates,
-                days => QueryAsync(
-                    Cols + " where line_id = @l and attendance_date = any(@d)",
+                days => MarksAsync(
+                    MarkCols + " where line_id = @l and attendance_date = any(@d)",
                     new NpgsqlParameter("l", lineId),
                     new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
                     {
                         Value = days,
                     }));
 
-        public Task<List<AttendanceTransaction>> GetByReplacementCodesForDatesAsync(
+        public Task<List<AttendanceMark>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates)
         {
             var codes = replacementCodes.Where(c => !string.IsNullOrWhiteSpace(c))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (codes.Length == 0) return Task.FromResult(new List<AttendanceTransaction>());
+            if (codes.Length == 0) return Task.FromResult(new List<AttendanceMark>());
 
             // The codes are a line's own people and change only when the
             // allocation does, so the same line asks the same question
@@ -252,9 +281,9 @@ namespace FactoryManagementSystem.Services.Attendance
             return HeldByDayAsync(
                 scope,
                 utcDates,
-                days => QueryAsync(
-                    Cols + " where replacement_employee_code = any(@c)"
-                         + " and attendance_date = any(@d)",
+                days => MarksAsync(
+                    MarkCols + " where replacement_employee_code = any(@c)"
+                             + " and attendance_date = any(@d)",
                     new NpgsqlParameter("c", codes),
                     new NpgsqlParameter("d", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
                     {

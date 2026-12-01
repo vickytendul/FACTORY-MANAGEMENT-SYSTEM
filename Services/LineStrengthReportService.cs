@@ -471,7 +471,26 @@ public class LineStrengthReportService
             // onto GUL0288's - and nobody onto GUL2629's. Back Rise
             // Overlock stood empty all day under a card reading 39 of
             // 39, fully manned, in green.
-            if (standingOnInsteadOf.TryGetValue(code, out var standingOn))
+            // The second half of this is the position they moved TO,
+            // and it has to still exist.
+            //
+            // An attendance row naming somebody as a replacement
+            // outlives the layout it was marked against. Change the
+            // allocation afterwards - a CC over, a re-layout, somebody
+            // taken off - and the row goes on saying "this person is
+            // covering for that one" when that one is no longer
+            // allocated anywhere at all. There is then no station being
+            // stood on, and emptying the mover's own on the strength of
+            // it is emptying a station somebody is standing at.
+            //
+            // Line 1 read 38 of 39 that way: VANAROJA was on ZIP ATTACH
+            // and at it, and a leftover row had her covering GUL2358,
+            // who was by then on no line's layout. The code already
+            // noticed it could not find the station - that is what made
+            // StandingOnName and StandingOnOperation come back null -
+            // and reported the move anyway.
+            if (standingOnInsteadOf.TryGetValue(code, out var standingOn)
+                && txByCode.TryGetValue(standingOn.Code, out var onTx))
             {
                 // Moving somebody only empties the position they left.
                 // Put a replacement on it and the line is whole again -
@@ -481,11 +500,9 @@ public class LineStrengthReportService
 
                 // Whose station they are on now, and what is done at
                 // it. A supervisor reading "moved" wants to know where
-                // to go and look.
-                txByCode.TryGetValue(standingOn.Code, out var onTx);
-                var onOperation = onTx == null
-                    ? null
-                    : Place(onTx, masterById).Operation;
+                // to go and look - and both are known for certain here,
+                // because the row above found them.
+                var onOperation = Place(onTx, masterById).Operation;
 
                 // Lent out to another line, or moved along this one.
                 // The same hole either way; two names because a
@@ -502,7 +519,7 @@ public class LineStrengthReportService
                         ? StationReason.LentOut
                         : StationReason.Moved,
                     StandingOnCode: standingOn.Code,
-                    StandingOnName: onTx?.EmployeeName,
+                    StandingOnName: onTx.EmployeeName,
                     StandingOnOperation: onOperation,
                     StandingOnLineId: standingOn.LineId));
                 continue;

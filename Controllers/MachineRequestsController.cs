@@ -215,58 +215,30 @@ namespace FactoryManagementSystem.Controllers
 
         // POST: api/MachineRequests
         //
-        // A line saying a machine has stopped. The pin is made here and
-        // goes back once, to the screen that raised it.
+        // Closed. A machine that stops is written on the Down Time Entry
+        // screen now, against Machine and Maintenance, like everything
+        // else that stops a line.
+        //
+        // Refused here and not only hidden on the page, because a page
+        // is one caller. The old build stays in somebody's browser tab
+        // for days, and a form that still posts is a request raised
+        // into a flow nobody is watching any more - raised, never
+        // attended, and its clock running until somebody notices.
+        //
+        // The rest of this controller stays open. Requests raised
+        // before today are still being attended and closed, and the
+        // reports still read them.
         [HttpPost]
-        public async Task<IActionResult> Create([FromBody] MachineRequestCreate body)
+        public IActionResult Create([FromBody] MachineRequestCreate body)
         {
-            try
+            return BadRequest(new
             {
-                if (body.LineId <= 0)
-                    return BadRequest(new { Success = false, Message = "Pick a line." });
-
-                var problem = (body.Problem ?? string.Empty).Trim();
-                if (problem.Length < MachineRequest.MinTextLength)
-                {
-                    // The whole point of the record. A line and a time
-                    // without it say a machine stopped and leave nobody
-                    // able to say what was wrong with it.
-                    return BadRequest(new
-                    {
-                        Success = false,
-                        Message = "Say what is wrong with the machine.",
-                    });
-                }
-
-                var created = await _requests.CreateAsync(new MachineRequest
-                {
-                    LineId = body.LineId,
-                    LineName = (body.LineName ?? string.Empty).Trim(),
-                    // Blank is "did not say", not an empty answer.
-                    MachineNo = string.IsNullOrWhiteSpace(body.MachineNo)
-                        ? null
-                        : body.MachineNo.Trim(),
-                    Problem = problem,
-                    RaisedByCode = ActorFor(body.RaisedByCode),
-                    RaisedByName = (body.RaisedByName ?? string.Empty).Trim(),
-                    LinePin = NewPin(),
-                });
-
-                return Ok(new
-                {
-                    Success = true,
-                    Request = Public(created),
-                    // Shown once, to the person standing at the screen.
-                    // They can ask for it again through reveal, which
-                    // checks it is still them. Maintenance will ask for
-                    // it when the machine runs again.
-                    Pin = created.LinePin,
-                });
-            }
-            catch (Exception ex)
-            {
-                return BadRequest(new { Success = false, Message = ex.Message });
-            }
+                Success = false,
+                Message = "Machine stoppages are written on the Down Time "
+                        + "Entry screen now - pick Machine and Maintenance "
+                        + "there. Requests already open are still closed on "
+                        + "the Machine Requests page.",
+            });
         }
 
         // POST: api/MachineRequests/{id}/attend

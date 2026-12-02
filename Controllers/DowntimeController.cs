@@ -247,15 +247,57 @@ namespace FactoryManagementSystem.Controllers
                 // and nor is one whose whole day is still waiting to be
                 // signed, which would otherwise have nothing to carry
                 // its pending figure.
+
+                // What the floor wrote, line by line, for the REMARKS
+                // column of the OWE sheet.
+                //
+                // The minutes above answer how long; this answers what
+                // happened, and a sheet that can only say "eighty
+                // minutes" sends somebody to ask the question again.
+                // It is the sentence a supervisor typed on the Down
+                // Time Entry screen, carried through unchanged.
+                //
+                // Every stoppage of the day, longest first, so a
+                // narrow column that can only show one line shows the
+                // one worth showing. Pending and rejected ones are
+                // here as well as approved: the minutes column leaves
+                // them out because it is an account that has been
+                // settled, but "what happened" is worth reading before
+                // anybody has signed it, and leaving them out would
+                // make the sheet say nothing happened on a day the
+                // line plainly stood.
+                var remarksByLine = stoppages
+                    .Where(e => e.LineId > 0
+                             && !string.IsNullOrWhiteSpace(e.Reason))
+                    .GroupBy(e => e.LineId)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => g.OrderByDescending(e => e.Minutes ?? 0)
+                              .ThenBy(e => e.FromAt)
+                              .Select(e => new LineRemark(
+                                  e.Domain,
+                                  e.Department,
+                                  e.Reason.Trim(),
+                                  e.Minutes,
+                                  // So the sheet can mark the ones
+                                  // nobody has signed off rather than
+                                  // printing them as settled fact.
+                                  e.IsApproved,
+                                  e.IsRejected))
+                              .ToList());
+
                 var lineIds = feedingByLine.Keys
                     .Concat(machineByLine.Keys)
                     .Concat(recordedByLine.Keys)
                     .Concat(pendingByLine.Keys)
                     .Concat(rejectedByLine.Keys)
+                    // And one whose only record is a sentence with no
+                    // minutes on it yet. It stood, somebody said why,
+                    // and leaving it out would drop the saying as well.
+                    .Concat(remarksByLine.Keys)
                     .Distinct()
                     .OrderBy(id => id)
                     .ToList();
-
                 var names = new Dictionary<int, string>();
                 foreach (var r in requests.Where(r => r.LineId > 0))
                     names[r.LineId] = r.LineName;
@@ -281,6 +323,8 @@ namespace FactoryManagementSystem.Controllers
                         PendingMinutes = pendingByLine.GetValueOrDefault(id),
                         RejectedMinutes = rejectedByLine.GetValueOrDefault(id),
                         DowntimeMinutes = fed + mac + rec,
+                        Remarks = remarksByLine.GetValueOrDefault(id)
+                                  ?? new List<LineRemark>(),
                     };
                 }).ToList();
 
@@ -825,4 +869,21 @@ namespace FactoryManagementSystem.Controllers
     {
         public string? Note { get; set; }
     }
+
+    /// One thing that happened to a line, as the floor wrote it.
+    ///
+    /// The REMARKS column of the OWE sheet. [Minutes] is null while
+    /// nobody has put a length on it, which is a different thing from
+    /// nought and is printed as such.
+    ///
+    /// [Approved] and [Rejected] are both false while it is waiting:
+    /// the sheet marks those rather than printing an unsigned account
+    /// as settled fact.
+    public sealed record LineRemark(
+        string Domain,
+        string? Department,
+        string Reason,
+        int? Minutes,
+        bool Approved,
+        bool Rejected);
 }

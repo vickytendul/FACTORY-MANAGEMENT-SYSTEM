@@ -31,6 +31,7 @@ namespace FactoryManagementSystem.Controllers
             t.LineName,
             t.Target,
             t.NoOfDays,
+            t.Loading,
             t.EnteredByCode,
             t.EnteredByName,
             t.UpdatedAt,
@@ -152,12 +153,13 @@ namespace FactoryManagementSystem.Controllers
                 {
                     if (row.LineId <= 0) continue;
 
-                    // The row holds two figures now, so it is cleared
-                    // only when BOTH are gone. Clearing on the plan
-                    // alone would take the day count out with it, and
+                    // The row holds three figures now, so it is cleared
+                    // only when ALL of them are gone. Clearing on the
+                    // plan alone would take the others out with it, and
                     // the person who emptied one box would have emptied
-                    // a box they were not looking at.
-                    if (row.Target == null && row.NoOfDays == null)
+                    // boxes they were not looking at.
+                    if (row.Target == null && row.NoOfDays == null
+                        && row.Loading == null)
                     {
                         if (await _targets.ClearAsync(day, row.LineId)) cleared++;
                         continue;
@@ -209,6 +211,27 @@ namespace FactoryManagementSystem.Controllers
                         });
                     }
 
+                    // Pieces, like the plan, so the same ceiling catches
+                    // the same mistake: a figure typed into the wrong
+                    // box would sit on the sheet looking like a fact.
+                    if (row.Loading is < 0)
+                    {
+                        return BadRequest(new
+                        {
+                            Success = false,
+                            Message = $"{row.LineName} cannot be loaded with less than nothing.",
+                        });
+                    }
+
+                    if (row.Loading > 99999)
+                    {
+                        return BadRequest(new
+                        {
+                            Success = false,
+                            Message = $"{row.LineName}: check that loading figure.",
+                        });
+                    }
+
                     var result = await _targets.SetAsync(new LineTarget
                     {
                         TargetDay = day,
@@ -216,6 +239,7 @@ namespace FactoryManagementSystem.Controllers
                         LineName = (row.LineName ?? string.Empty).Trim(),
                         Target = row.Target,
                         NoOfDays = row.NoOfDays,
+                        Loading = row.Loading,
                         EnteredByCode = by,
                         EnteredByName = name,
                     });
@@ -260,7 +284,13 @@ namespace FactoryManagementSystem.Controllers
         public int? Target { get; set; }
 
         /// Days this line has run, as the floor counts them. Null the
-        /// same way, and the row survives as long as either is set.
+        /// same way, and the row survives as long as any of the three
+        /// is set.
         public int? NoOfDays { get; set; }
+
+        /// Pieces loaded onto the line that day. Null the same way -
+        /// and nought is a real answer here too, because a line really
+        /// can be loaded with nothing.
+        public int? Loading { get; set; }
     }
 }

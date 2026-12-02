@@ -37,6 +37,20 @@ namespace FactoryManagementSystem.Entities
         /// Null means nothing was entered, which is not nought.
         public int? NoOfDays { get; set; }
 
+        /// Pieces loaded onto the line that day, as the floor enters
+        /// them.
+        ///
+        /// In pieces like [Target], so the sheet can read loading,
+        /// target and production across one row in the same unit.
+        /// Loaded with 1,200 against a plan of 1,000 having made 860 is
+        /// three figures that mean something together and nothing
+        /// apart.
+        ///
+        /// Null means nothing was entered. Nought is a real answer -
+        /// a line can be loaded with nothing - so the two cannot share
+        /// a value.
+        public int? Loading { get; set; }
+
         public string EnteredByCode { get; set; } = string.Empty;
         public string EnteredByName { get; set; } = string.Empty;
 

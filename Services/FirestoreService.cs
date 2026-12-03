@@ -40,6 +40,7 @@ namespace FactoryManagementSystem.Services
         public FirestoreDb Db => _db;
 
         public CollectionReference CCs => _db.Collection("CCs");
+        public CollectionReference CCColors => _db.Collection("CCColors");
         public CollectionReference Zones => _db.Collection("Zones");
         public CollectionReference Lines => _db.Collection("Lines");
         public CollectionReference OperationMasters => _db.Collection("OperationMasters");

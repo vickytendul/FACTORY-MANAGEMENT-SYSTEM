@@ -202,33 +202,46 @@ namespace FactoryManagementSystem.Controllers
                         g => g.Key,
                         g => (int)Math.Round(g.Sum(m => m.Downtime.TotalMinutes)));
 
-                // Approved stoppages only.
+                // Everything written down that has not been refused.
                 //
-                // A stoppage is somebody's account of why a line stood,
-                // and until the GM has read it that account has not
-                // been accepted. Counting it into the OWE sheet first
-                // would put minutes on a report off the back of a
-                // sentence nobody had looked at - and the sheet is read
-                // as settled.
+                // It used to be approved stoppages only, on the grounds
+                // that a stoppage is somebody's account and the sheet
+                // is read as settled. What that actually produced was a
+                // sheet showing no down time on a day three lines
+                // stood: the entry was written within the hour and the
+                // GM signed it the next morning, so the report was
+                // wrong for exactly as long as anybody was looking at
+                // it. A figure that arrives a day late is not a more
+                // careful figure, it is a missing one.
                 //
-                // The feeding half is not filtered: it comes off a
+                // Refused is still out. That is a decision somebody
+                // made, not a decision nobody has got to yet, and the
+                // two are not the same silence.
+                //
+                // What is counted but unsigned is sent on separately as
+                // pendingByLine, so the sheet can mark it rather than
+                // print it as settled.
+                //
+                // The feeding half was never filtered: it comes off a
                 // clock, and a clock is not somebody's account of
                 // anything.
                 var recordedByLine = stoppages
-                    .Where(e => e.LineId > 0 && e.Minutes != null && e.IsApproved)
+                    .Where(e => e.LineId > 0 && e.Minutes != null && !e.IsRejected)
                     .GroupBy(e => e.LineId)
                     .ToDictionary(g => g.Key, g => g.Sum(e => e.Minutes!.Value));
 
-                // What is written down and still waiting on somebody.
-                // Sent so the sheet can say minutes are outstanding
-                // rather than silently reading as though there were
-                // none - a stoppage nobody has reached would otherwise
-                // never appear anywhere on the OWE report at all.
+                // How much of the counted figure nobody has signed yet.
+                //
+                // It is inside recordedByLine above, not beside it, so
+                // this is a part of the total rather than an addition
+                // to it - the sheet marks the figure with a star and
+                // says how many of its minutes are unsigned. Adding the
+                // two would count every new stoppage twice.
                 //
                 // Waiting means undecided. A refused stoppage is not
                 // waiting for anything: counting it here would keep a
-                // settled figure in a queue and the star beside the OWE
-                // column would never go out.
+                // settled figure in a queue and the star beside the
+                // down time column would never go out.
                 var pendingByLine = stoppages
                     .Where(e => e.LineId > 0 && e.Minutes != null && !e.IsDecided)
                     .GroupBy(e => e.LineId)

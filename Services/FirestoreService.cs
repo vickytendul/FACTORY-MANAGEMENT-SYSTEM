@@ -41,6 +41,7 @@ namespace FactoryManagementSystem.Services
 
         public CollectionReference CCs => _db.Collection("CCs");
         public CollectionReference CCColors => _db.Collection("CCColors");
+        public CollectionReference ProductionEntries => _db.Collection("ProductionEntries");
         public CollectionReference Zones => _db.Collection("Zones");
         public CollectionReference Lines => _db.Collection("Lines");
         public CollectionReference OperationMasters => _db.Collection("OperationMasters");

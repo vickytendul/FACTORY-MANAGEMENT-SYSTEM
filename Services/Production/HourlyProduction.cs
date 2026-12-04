@@ -29,13 +29,15 @@ namespace FactoryManagementSystem.Services.Production
             new(i, new TimeSpan(fromH, fromM, 0), new TimeSpan(toH, toM, 0),
                 production, label);
 
-        /// The nine production slots, the lunch between them, and
-        /// whatever is run after half five.
+        /// The nine production slots and the lunch between them.
         ///
         /// Lunch is in the list rather than left out of it: a screen
         /// that jumps from 12:30 to 1:00 with no row between invites
         /// somebody to ask what happened to the half hour, every day.
         /// It carries no minutes, so it takes no target.
+        ///
+        /// The day ends at half five. Anything run after it is in the
+        /// day's total and in no hour of its own.
         public static readonly IReadOnlyList<Slot> All =
         [
             S(1, 9, 0, 10, 0, true, "9:00 – 10:00"),
@@ -48,18 +50,14 @@ namespace FactoryManagementSystem.Services.Production
             S(8, 14, 30, 15, 30, true, "2:30 – 3:30"),
             S(9, 15, 30, 16, 30, true, "3:30 – 4:30"),
             S(10, 16, 30, 17, 30, true, "4:30 – 5:30"),
-            // Overtime. No target is shared out to it - the plan is for
-            // the eight hours - but anything made after half five is
-            // still made, and a screen that stops at 5:30 loses it.
-            S(11, 17, 30, 23, 59, true, "After 5:30   OT"),
         ];
 
-        /// The eight hours the day's target is shared out over. The OT
-        /// slot is deliberately not among them.
+        /// The eight hours the day's target is shared out over.
         public static int PlannedMinutes =>
-            All.Where(s => s.Production && s.Index < 11).Sum(s => s.Minutes);
+            All.Where(s => s.Production).Sum(s => s.Minutes);
 
-        /// The slot [at] falls inside, or null before nine.
+        /// The slot [at] falls inside, or null outside the day - before
+        /// nine and after half five.
         public static Slot? Current(TimeOnly at)
         {
             var t = at.ToTimeSpan();
@@ -67,7 +65,7 @@ namespace FactoryManagementSystem.Services.Production
             {
                 if (t >= s.From && t < s.To) return s;
             }
-            return t >= All[^1].From ? All[^1] : null;
+            return null;
         }
 
         /// The last slot that had fully ended by [at], or null before

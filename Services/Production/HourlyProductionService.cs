@@ -117,7 +117,7 @@ namespace FactoryManagementSystem.Services.Production
             var minutes = 0;
             foreach (var s in ShiftSlots.All)
             {
-                if (!s.Production || s.Index >= 11) continue;
+                if (!s.Production) continue;
                 if (t >= s.To) minutes += s.Minutes;
                 else if (t > s.From) minutes += (int)(t - s.From).TotalMinutes;
             }
@@ -136,9 +136,8 @@ namespace FactoryManagementSystem.Services.Production
         /// [slotIndex] names the slot being closed. Left out - which is
         /// what a screen does - it is whichever slot has most recently
         /// ended. The timer passes it, because the slot it means to
-        /// close is the one whose end it woke for, and because the OT
-        /// slot runs to 23:59 and has to be closed a few minutes early
-        /// rather than two minutes into tomorrow.
+        /// close is the one whose end it woke for, not whichever one
+        /// the clock points at by the time the vendor answers.
         public async Task<int> CaptureAsync(int? slotIndex = null)
         {
             var now = FloorNow;
@@ -253,10 +252,10 @@ namespace FactoryManagementSystem.Services.Production
                 ? 0
                 : dailyTarget.Value / ShiftSlots.PlannedMinutes;
 
-            // Planned minutes worked before a slot begins. Lunch and
-            // overtime are not among them.
+            // Planned minutes worked before a slot begins. Lunch is not
+            // among them.
             int Before(int index) => ShiftSlots.All
-                .Where(s => s.Production && s.Index < index && s.Index < 11)
+                .Where(s => s.Production && s.Index < index)
                 .Sum(s => s.Minutes);
 
             // A slot's target, by the minute it starts at and the minute
@@ -300,12 +299,10 @@ namespace FactoryManagementSystem.Services.Production
                     ? SlotState.NotRead
                     : SlotState.Ahead;
 
-                // Overtime is outside the plan, so it is outside the
-                // share-out: it carries what was made and no target.
                 double? planned = null;
                 var coversFrom = read && made.From < slot.Index ? made.From : (int?)null;
 
-                if (slot.Index < 11 && dailyTarget != null)
+                if (dailyTarget != null)
                 {
                     if (read)
                     {

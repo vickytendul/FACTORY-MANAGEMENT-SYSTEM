@@ -13,7 +13,7 @@ namespace FactoryManagementSystem.Services.Production
     /// work and nine blank ones beside it.
     ///
     /// It sleeps until the next slot boundary rather than polling, so a
-    /// working day costs eleven vendor calls and an idle night costs
+    /// working day costs ten vendor calls and an idle night costs
     /// none.
     ///
     /// Two things it still depends on. The instance has to be awake at
@@ -41,23 +41,13 @@ namespace FactoryManagementSystem.Services.Production
         /// 11:00:00 leaves them in the eleven o'clock hour instead.
         private static readonly TimeSpan Buffer = TimeSpan.FromMinutes(2);
 
-        /// The latest a reading is taken on any day.
-        ///
-        /// The OT slot runs to 23:59, and two minutes after that is
-        /// tomorrow - a reading written against tomorrow's date, with
-        /// the day's work in it. So overtime is closed just before
-        /// midnight instead, which costs the last four minutes of it.
-        private static readonly TimeSpan LastReading = new(23, 55, 0);
-
         private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(3);
         private const int Retries = 2;
 
-        /// When a slot's reading is due, in floor time.
-        private static TimeSpan DueAt(ShiftSlots.Slot slot)
-        {
-            var at = slot.To + Buffer;
-            return at > LastReading ? LastReading : at;
-        }
+        /// When a slot's reading is due, in floor time. The day ends at
+        /// half five, so the last one is at 17:32 and nothing here has
+        /// to worry about running into tomorrow.
+        private static TimeSpan DueAt(ShiftSlots.Slot slot) => slot.To + Buffer;
 
         /// The next slot to close after [now], and the moment to close
         /// it. Past the last one, it is tomorrow's first.

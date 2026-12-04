@@ -13,7 +13,7 @@ namespace FactoryManagementSystem.Services.Production
     /// work and nine blank ones beside it.
     ///
     /// It sleeps until the next slot boundary rather than polling, so a
-    /// working day costs ten vendor calls and an idle night costs
+    /// working day costs nine vendor calls and an idle night costs
     /// none.
     ///
     /// Two things it still depends on. The instance has to be awake at
@@ -44,22 +44,31 @@ namespace FactoryManagementSystem.Services.Production
         private static readonly TimeSpan RetryAfter = TimeSpan.FromMinutes(3);
         private const int Retries = 2;
 
-        /// When a slot's reading is due, in floor time. The day ends at
-        /// half five, so the last one is at 17:32 and nothing here has
-        /// to worry about running into tomorrow.
+        /// When a slot's reading is due, in floor time. The last one
+        /// closes the half three hour at 16:32, so nothing here has to
+        /// worry about running into tomorrow.
         private static TimeSpan DueAt(ShiftSlots.Slot slot) => slot.To + Buffer;
+
+        /// The slots this closes: every one but the last.
+        ///
+        /// The last is left open on purpose, so that a line still
+        /// running at seven has somewhere to put what it makes - see
+        /// ShiftSlots.OpenEnded. Closing it at half five would be the
+        /// one reading that loses work rather than keeping it.
+        private static IEnumerable<ShiftSlots.Slot> Closed =>
+            ShiftSlots.All.Where(s => s.Index != ShiftSlots.OpenEnded.Index);
 
         /// The next slot to close after [now], and the moment to close
         /// it. Past the last one, it is tomorrow's first.
         private static (ShiftSlots.Slot Slot, DateTime At) Next(DateTime now)
         {
             var t = now.TimeOfDay;
-            foreach (var slot in ShiftSlots.All)
+            foreach (var slot in Closed)
             {
                 var due = DueAt(slot);
                 if (due > t) return (slot, now.Date + due);
             }
-            var first = ShiftSlots.All[0];
+            var first = Closed.First();
             return (first, now.Date.AddDays(1) + DueAt(first));
         }
 

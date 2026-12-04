@@ -56,8 +56,23 @@ namespace FactoryManagementSystem.Services.Production
         public static int PlannedMinutes =>
             All.Where(s => s.Production).Sum(s => s.Minutes);
 
-        /// The slot [at] falls inside, or null outside the day - before
-        /// nine and after half five.
+        /// The slot that carries the rest of the day.
+        ///
+        /// Its hour ends at half five; the day does not. A line still
+        /// running at six is making the same style with the same people,
+        /// and that work has to be somewhere - so it is here, in the
+        /// half four hour, rather than in a tenth row of its own.
+        ///
+        /// Two things follow from that. No reading is taken at its end,
+        /// because a reading there would close it; its figure is the
+        /// day's total less the last reading before it. And it stays the
+        /// current slot until midnight, so the board does not go blank at
+        /// 5:31 on a line that is still sewing.
+        public static Slot OpenEnded => All[^1];
+
+        /// The slot [at] falls inside, or null before nine.
+        ///
+        /// After half five that is [OpenEnded] - see there for why.
         public static Slot? Current(TimeOnly at)
         {
             var t = at.ToTimeSpan();
@@ -65,7 +80,7 @@ namespace FactoryManagementSystem.Services.Production
             {
                 if (t >= s.From && t < s.To) return s;
             }
-            return null;
+            return t >= OpenEnded.From ? OpenEnded : null;
         }
 
         /// The last slot that had fully ended by [at], or null before

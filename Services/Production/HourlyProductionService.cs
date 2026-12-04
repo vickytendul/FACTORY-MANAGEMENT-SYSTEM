@@ -145,6 +145,11 @@ namespace FactoryManagementSystem.Services.Production
                 ?? ShiftSlots.LastEnded(TimeOnly.FromDateTime(now))?.Index;
             if (index == null) return 0;
 
+            // The last slot is never closed - see ShiftSlots.OpenEnded.
+            // A reading at half five would end the day there and lose
+            // everything run after it.
+            if (index == ShiftSlots.OpenEnded.Index) return 0;
+
             try
             {
                 var production = await _production.GetProductionAsync(now.Date);
@@ -201,10 +206,18 @@ namespace FactoryManagementSystem.Services.Production
             // carries which slot it reaches back to, so the screen can
             // say "10:00 - 12:00" rather than quietly putting two hours'
             // work in one of them.
-            var bySlot = snaps.ToDictionary(s => s.SlotIndex);
             var outputs = new Dictionary<int, (double Out, double Rej, int From)>();
             double lastOut = 0, lastRej = 0;
             var lastIndex = 0;
+
+            // The same running totals, but stopping short of the last
+            // slot: that one's figure is the rest of the day, measured
+            // from the reading before it. Kept apart because days
+            // captured before the slot was left open have a reading at
+            // its end too, and measuring from that would read nought.
+            double beforeOut = 0, beforeRej = 0;
+            var beforeIndex = 0;
+
             foreach (var s in snaps.OrderBy(s => s.SlotIndex))
             {
                 outputs[s.SlotIndex] = (
@@ -214,6 +227,13 @@ namespace FactoryManagementSystem.Services.Production
                 lastOut = s.CumulativeOutput;
                 lastRej = s.CumulativeRejects;
                 lastIndex = s.SlotIndex;
+
+                if (s.SlotIndex < ShiftSlots.OpenEnded.Index)
+                {
+                    beforeOut = s.CumulativeOutput;
+                    beforeRej = s.CumulativeRejects;
+                    beforeIndex = s.SlotIndex;
+                }
             }
 
             var nowSlot = isToday
@@ -225,6 +245,12 @@ namespace FactoryManagementSystem.Services.Production
             // point of the screen being open at half past ten.
             var sinceLast = Math.Max(0, live.Output - lastOut);
             var sinceLastRej = Math.Max(0, live.Rejects - lastRej);
+
+            // And what the last slot is holding: everything from the
+            // half four reading to whenever the line stopped, half five
+            // or nine o'clock at night.
+            var restOfDay = Math.Max(0, live.Output - beforeOut);
+            var restOfDayRej = Math.Max(0, live.Rejects - beforeRej);
 
             // ── and what each slot was meant to make ─────────────────
             //
@@ -273,6 +299,12 @@ namespace FactoryManagementSystem.Services.Production
                     .First(s => s.Index == toIndex).Minutes), 0)
                 - Math.Round(rate * Before(fromIndex), 0);
 
+            // Read once rather than per slot: a clock read ten times
+            // down a loop can cross an hour halfway through it, and
+            // leave one slot's row answering to a different minute than
+            // the row above it.
+            var floorTime = TimeOnly.FromDateTime(FloorNow).ToTimeSpan();
+
             foreach (var slot in ShiftSlots.All)
             {
                 if (!slot.Production)
@@ -283,16 +315,40 @@ namespace FactoryManagementSystem.Services.Production
                     continue;
                 }
 
+                var openEnded = slot.Index == ShiftSlots.OpenEnded.Index;
                 var read = outputs.TryGetValue(slot.Index, out var made);
                 var running = nowSlot?.Index == slot.Index;
-                var ended = !isToday
-                    || TimeOnly.FromDateTime(FloorNow).ToTimeSpan() >= slot.To;
+                var ended = !isToday || floorTime >= slot.To;
+                var begun = !isToday || floorTime >= slot.From;
 
-                double? output = read ? made.Out : (running ? sinceLast : null);
-                double? rejects = read ? made.Rej : (running ? sinceLastRej : null);
+                double? output;
+                double? rejects;
+                int? coversFrom;
+
+                if (openEnded)
+                {
+                    // Never a difference between two readings: this one
+                    // is the day's total less the reading before it, so
+                    // it keeps climbing for as long as the line does.
+                    output = begun ? restOfDay : null;
+                    rejects = begun ? restOfDayRej : null;
+                    coversFrom = begun && beforeIndex + 1 < slot.Index
+                        ? beforeIndex + 1
+                        : null;
+                }
+                else
+                {
+                    output = read ? made.Out : (running ? sinceLast : null);
+                    rejects = read ? made.Rej : (running ? sinceLastRej : null);
+                    coversFrom = read && made.From < slot.Index
+                        ? made.From
+                        : (int?)null;
+                }
 
                 var state = running
                     ? SlotState.Running
+                    : openEnded
+                    ? (begun ? SlotState.Done : SlotState.Ahead)
                     : read
                     ? SlotState.Done
                     : ended
@@ -300,27 +356,18 @@ namespace FactoryManagementSystem.Services.Production
                     : SlotState.Ahead;
 
                 double? planned = null;
-                var coversFrom = read && made.From < slot.Index ? made.From : (int?)null;
 
-                if (dailyTarget != null)
+                // A figure is weighed against everything that was due
+                // over the stretch it covers. Weighing five and a half
+                // hours' work against one hour's target read as a line
+                // 375 ahead when it was 74 behind.
+                //
+                // Ended and nobody read it is the one case with no
+                // target of its own: whatever was made in it is inside
+                // a later reading, and that reading carries its target.
+                if (dailyTarget != null && (openEnded || read || running || !ended))
                 {
-                    if (read)
-                    {
-                        // A reading carries everything since the last
-                        // one, so it is weighed against everything that
-                        // was due since the last one. Weighing five and
-                        // a half hours' work against one hour's target
-                        // read as a line 375 ahead when it was 74
-                        // behind.
-                        planned = Target(coversFrom ?? slot.Index, slot.Index);
-                    }
-                    else if (!ended || running)
-                    {
-                        planned = Target(slot.Index, slot.Index);
-                    }
-                    // Ended and nobody read it: no target of its own.
-                    // Whatever was made in it is inside a later
-                    // reading, and that reading carries its target too.
+                    planned = Target(coversFrom ?? slot.Index, slot.Index);
                 }
 
                 rows.Add(new SlotRow(

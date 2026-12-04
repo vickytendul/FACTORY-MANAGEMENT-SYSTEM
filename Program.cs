@@ -411,6 +411,11 @@ if (hasSupabase)
     // The vendor has no hourly figure; this is how one is made.
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Production.ProductionSnapshotRepository>();
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Production.HourlyProductionService>();
+    // And a timer to take those readings, because a reading not taken
+    // while the hour was ending can never be taken afterwards. The
+    // screen used to be the only thing taking them, which made the
+    // hourly split a record of when somebody had the board open.
+    builder.Services.AddHostedService<FactoryManagementSystem.Services.Production.HourlySnapshotService>();
     // Machine requests - a line calling for a mechanic. Same terms
     // again, and the same shape as the feeding requests beside them.
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Machine.MachineRequestRepository>();

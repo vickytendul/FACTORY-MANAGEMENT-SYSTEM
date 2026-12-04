@@ -124,19 +124,27 @@ namespace FactoryManagementSystem.Services.Production
             return minutes;
         }
 
-        /// Reads the meter for every line and writes it against the slot
-        /// that has just ended, if nobody has yet.
+        /// Reads the meter for every line and writes it against a slot,
+        /// if nobody has yet.
         ///
-        /// Called on every read of the screen as well as by whatever
-        /// pings it on the hour: the screen being open is itself a
-        /// reading, and a floor that keeps it open on a wall needs no
-        /// scheduler at all. A slot already written is left alone - see
-        /// ProductionSnapshotRepository.AddAsync.
-        public async Task<int> CaptureAsync()
+        /// Called on every read of the screen as well as by
+        /// HourlySnapshotService on the hour. The screen being open is
+        /// itself a reading; the timer is what covers the hours nobody
+        /// looks at, which is most of them. A slot already written is
+        /// left alone - see ProductionSnapshotRepository.AddAsync.
+        ///
+        /// [slotIndex] names the slot being closed. Left out - which is
+        /// what a screen does - it is whichever slot has most recently
+        /// ended. The timer passes it, because the slot it means to
+        /// close is the one whose end it woke for, and because the OT
+        /// slot runs to 23:59 and has to be closed a few minutes early
+        /// rather than two minutes into tomorrow.
+        public async Task<int> CaptureAsync(int? slotIndex = null)
         {
             var now = FloorNow;
-            var ended = ShiftSlots.LastEnded(TimeOnly.FromDateTime(now));
-            if (ended == null) return 0;
+            var index = slotIndex
+                ?? ShiftSlots.LastEnded(TimeOnly.FromDateTime(now))?.Index;
+            if (index == null) return 0;
 
             try
             {
@@ -145,7 +153,7 @@ namespace FactoryManagementSystem.Services.Production
 
                 return await _snapshots.AddAsync(
                     now.Date,
-                    ended.Index,
+                    index.Value,
                     production.Select(p => (p.Key, p.Value.Output, p.Value.Rejects)));
             }
             catch (Exception ex)

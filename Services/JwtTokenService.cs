@@ -77,6 +77,41 @@ namespace FactoryManagementSystem.Services
             return null;
         }
 
+        /// The role a wall display carries.
+        ///
+        /// Not a user. Nobody signs a television in, so it has no
+        /// account, no password and nothing it can be held to. What it
+        /// has instead is a role that reaches almost nothing - see
+        /// BoardScopeMiddleware, which is where that is enforced.
+        public const string BoardRole = "Board";
+
+        /// A token for a line display.
+        ///
+        /// Long-lived on purpose: a board is switched on in the morning
+        /// and left, and a token that expired at lunch would put an
+        /// error on a wall nobody is watching. It is safe to make it
+        /// long because of how little it opens - three read-only
+        /// endpoints and no more.
+        public string GenerateBoardToken()
+        {
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.Name, "line-display"),
+                new(ClaimTypes.Role, BoardRole),
+                new("displayName", "Line Display"),
+            };
+
+            var token = new JwtSecurityToken(
+                issuer: _issuer,
+                audience: _audience,
+                claims: claims,
+                expires: DateTime.UtcNow.AddDays(30),
+                signingCredentials: new SigningCredentials(
+                    SigningKey, SecurityAlgorithms.HmacSha256));
+
+            return new JwtSecurityTokenHandler().WriteToken(token);
+        }
+
         public string GenerateToken(AppUser user, Guid? sessionId = null)
         {
             var claims = new List<Claim>

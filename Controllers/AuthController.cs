@@ -101,6 +101,55 @@ namespace FactoryManagementSystem.Controllers
             user.Role = tier;
         }
 
+        /// A token for a line display, with nobody to sign in.
+        ///
+        /// The whole point of the board is that it is switched on and
+        /// left. Asking it for a username would put a login page on a
+        /// factory wall, and somebody would type a real account into a
+        /// television that fifty people walk past.
+        ///
+        /// So it asks for a key instead of a person. The key is in the
+        /// app that was installed on the television, which means it is
+        /// in the hands of anybody holding that app - and that is
+        /// acceptable only because of what the token it buys can do,
+        /// which is read three figures for a line and nothing else. See
+        /// BoardScopeMiddleware.
+        ///
+        /// Board:Key is settable, so it can be changed without a code
+        /// change; the default is what an untouched build sends.
+        [AllowAnonymous]
+        [HttpPost("board")]
+        public IActionResult Board(
+            [FromBody] BoardTokenRequest request,
+            [FromServices] IConfiguration configuration)
+        {
+            var expected = configuration["Board:Key"];
+            if (string.IsNullOrWhiteSpace(expected)) expected = DefaultBoardKey;
+
+            if (!string.Equals(request?.Key, expected, StringComparison.Ordinal))
+            {
+                _log.LogWarning("A board token was asked for with the wrong key.");
+                return Unauthorized(new
+                {
+                    Success = false,
+                    Message = "This display is not set up for this factory.",
+                });
+            }
+
+            return Ok(new { Success = true, Token = _jwt.GenerateBoardToken() });
+        }
+
+        /// What an untouched build sends. Not a secret worth the name -
+        /// it is compiled into an app that is handed out - and it is
+        /// not asked to be one: it keeps a passer-by who finds the URL
+        /// from being handed a token, and that is all it is for.
+        private const string DefaultBoardKey = "owe-line-display";
+
+        public sealed class BoardTokenRequest
+        {
+            public string? Key { get; set; }
+        }
+
         [AllowAnonymous]
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginRequest request)

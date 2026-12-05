@@ -571,6 +571,11 @@ if (!authRequired) app.UseMiddleware<OpenAccessMiddleware>();
 // out is turned away rather than answered.
 app.UseMiddleware<FactoryManagementSystem.Services.Sessions.SessionMiddleware>();
 
+// A line display's token is handed out without anybody signing in, so
+// what it can reach has to be nailed down somewhere that no controller
+// can widen. This is that place.
+app.UseMiddleware<FactoryManagementSystem.Services.BoardScopeMiddleware>();
+
 app.UseAuthorization();
 
 // Test Endpoint

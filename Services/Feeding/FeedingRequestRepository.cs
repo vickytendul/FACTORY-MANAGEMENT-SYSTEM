@@ -311,6 +311,39 @@ namespace FactoryManagementSystem.Services.Feeding
             return Convert.ToInt32(await cmd.ExecuteScalarAsync() ?? 0);
         }
 
+        /// Throws away a request that was raised before today and never
+        /// closed. Admin only - the controller checks the role.
+        ///
+        /// The row goes for good: there is no deleted flag on this table
+        /// and nothing reads one, so a discarded request is gone from the
+        /// queue, from the day's list and from the downtime a line is
+        /// charged with. That last one is the point of this. An open
+        /// request has no closing time, so its downtime is measured
+        /// against the clock and keeps growing - a request abandoned last
+        /// week is still adding minutes to its line's OWE sheet this
+        /// morning. Nobody is ever going to close it; the only way it
+        /// stops counting is if it stops existing.
+        ///
+        /// Both guards live in the WHERE rather than in a read-then-write
+        /// in the controller, so nothing can slip between the two: a
+        /// request closed a moment ago, or one raised this morning that a
+        /// line is standing and waiting for, is not deleted and the
+        /// caller is told nothing was. Asia/Kolkata for "today", for the
+        /// same reason every other date here is - the server runs in UTC
+        /// on Render, and at half past six in the evening its date is
+        /// already not ours.
+        public async Task<bool> DeleteOldOpenAsync(int id)
+        {
+            await using var cmd = _dataSource.CreateCommand("""
+                delete from public.feeding_requests
+                 where id = @id
+                   and stage <> 'closed'
+                   and request_day < (now() at time zone 'Asia/Kolkata')::date
+                """);
+            cmd.Parameters.Add(new NpgsqlParameter("id", (long)id));
+            return await cmd.ExecuteNonQueryAsync() > 0;
+        }
+
         /// Clears the lock. Only the line that raised the request can ask
         /// for this - the controller checks that before calling.
         public async Task ClearWrongTriesAsync(int id)

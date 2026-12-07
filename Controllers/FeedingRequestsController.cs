@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using FactoryManagementSystem.Entities;
 using FactoryManagementSystem.Services.Feeding;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FactoryManagementSystem.Controllers
@@ -675,6 +676,81 @@ namespace FactoryManagementSystem.Controllers
 
                 await _requests.ClearWrongTriesAsync(id);
                 return Ok(new { Success = true, Message = "Unlocked." });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
+        // DELETE: api/FeedingRequests/{id}
+        //
+        // Throws away a request raised before today that nobody ever
+        // closed. Admin alone, and deliberately not Manager: every other
+        // guard on this page is about who may move a request along, and
+        // this is the only one that ends it.
+        //
+        // Why it exists at all. A request with no closing time has its
+        // downtime measured against the clock, so one abandoned last week
+        // is still adding minutes to its line's OWE sheet this morning and
+        // will go on doing so for ever. Nobody is going to close it - the
+        // pin that would is with somebody who has forgotten the request
+        // existed - so the only way it stops counting against the line is
+        // if it stops existing.
+        //
+        // The row goes for good. There is no deleted flag on this table,
+        // which is the honest shape for what this does: the request
+        // disappears from the queue, from its day's list and from the
+        // line's downtime, and there is nothing left to undo it with.
+        // Asked for, and said plainly on the button that calls it.
+        //
+        // Today's requests are refused whoever is asking. The pile this
+        // was built for is the carried-over one; a request raised this
+        // morning may well have a line standing beside a machine waiting
+        // for it, and no amount of being an admin makes deleting that the
+        // right answer. Both that and the still-open check are in the
+        // DELETE's own WHERE, so neither can be overtaken between the
+        // reading and the writing.
+        [Authorize(Roles = "Admin")]
+        [HttpDelete("{id:int}")]
+        public async Task<IActionResult> Delete(int id)
+        {
+            try
+            {
+                var request = await _requests.GetByIdAsync(id);
+                if (request == null)
+                    return NotFound(new { Success = false, Message = "No such request." });
+
+                if (request.Stage == FeedingRequest.StageClosed)
+                {
+                    return BadRequest(new
+                    {
+                        Success = false,
+                        Message = "This request was closed. Finished work stays on record.",
+                    });
+                }
+
+                var deleted = await _requests.DeleteOldOpenAsync(id);
+                if (!deleted)
+                {
+                    // Either it was raised today, or somebody closed it
+                    // in the time between the read above and the delete.
+                    // Both are a refusal rather than an error, and both
+                    // read the same way to whoever pressed the button:
+                    // nothing was thrown away.
+                    return BadRequest(new
+                    {
+                        Success = false,
+                        Message = "Only a request from before today, still open,"
+                                + " can be deleted. Nothing was deleted.",
+                    });
+                }
+
+                return Ok(new
+                {
+                    Success = true,
+                    Message = $"Request {request.RequestNo} deleted.",
+                });
             }
             catch (Exception ex)
             {

@@ -102,6 +102,45 @@ namespace FactoryManagementSystem.Controllers
             }
         }
 
+        /// Everybody on a work detail, keyed by employee code, across every
+        /// department at once.
+        ///
+        /// The counterpart of LayoutTransaction/all, and for the same
+        /// reason: a screen showing where the whole roster is standing
+        /// needs one call, not one per department. API Attendance's
+        /// Allocated To column reads both - a sewing line from that
+        /// endpoint, a work detail from this one - and a person has at
+        /// most one of the two.
+        ///
+        /// Declared BEFORE the {department} route below, which would
+        /// otherwise match "placements" as a department name and answer
+        /// with an empty layout.
+        ///
+        /// The department here is the LAYOUT's, not payroll's. The two
+        /// differ on purpose: payroll says where somebody is filed and
+        /// the layout says what they are actually doing, and somebody
+        /// payroll files under HR standing on a TRAINING AND DEVELOPMENT
+        /// work detail is doing the latter. Showing payroll's answer
+        /// would only repeat the Department column beside it.
+        [HttpGet("placements")]
+        public async Task<IActionResult> Placements()
+        {
+            try
+            {
+                var map = await _departments.GetPlacementsByCodeAsync();
+                return Ok(map.Select(e => new
+                {
+                    employeeCode = e.Key,
+                    department = e.Value.Department,
+                    workDetail = e.Value.WorkDetail,
+                }).ToList());
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
         /// A department's layout, and whoever is standing in it. One call,
         /// so the work details and their people cannot be fetched a moment
         /// apart and disagree.

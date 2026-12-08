@@ -431,6 +431,86 @@ namespace FactoryManagementSystem.Controllers
             }
         }
 
+        /// Everybody in a category: the people behind the TOTAL, PRESENT
+        /// and ABSENT figures on the TAILOR and OTHERS cards.
+        ///
+        /// The whole pool in one answer rather than three endpoints, and
+        /// the dialog's own Present and Absent tabs cut it up. That is
+        /// what keeps the three figures reconcilable: they are three
+        /// readings of one list, so nobody can open PRESENT and ABSENT
+        /// and find they do not come to TOTAL.
+        ///
+        /// Who counts as a tailor is SummaryService.IsTailor and not
+        /// payroll's department column, the same as every figure on the
+        /// card. That rule takes in the sewing layout's section, so a
+        /// person payroll files elsewhere who stood on a MAIN row today
+        /// is in this list - which is exactly the difference somebody
+        /// opens it to see.
+        ///
+        /// `state` is the last day payroll has posted, as it is on the
+        /// other two drill-downs. On a single date that is the date
+        /// asked for and the counts match the card exactly. Over a range
+        /// the card shows an average per day and this shows the last
+        /// day, so the two answer different questions and the day is
+        /// named in the response.
+        [HttpGet("people")]
+        public async Task<IActionResult> CategoryPeople(
+            string category = "all",
+            DateTime? date = null, DateTime? fromDate = null, DateTime? toDate = null)
+        {
+            try
+            {
+                var load = await LoadAsync(date, fromDate, toDate);
+
+                var wantEverybody = string.Equals(category, "all", StringComparison.OrdinalIgnoreCase);
+                var wantTailors = !string.Equals(category, "others", StringComparison.OrdinalIgnoreCase);
+
+                var onDay = load.PostedDays.Count == 0
+                    ? (DateTime?)null
+                    : load.PostedDays[^1];
+
+                var people = load.People
+                    .Where(p => wantEverybody || p.IsTailor == wantTailors)
+                    .OrderBy(p => p.Department, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(p => new
+                    {
+                        code = p.Code,
+                        name = p.Name,
+                        department = p.Department,
+                        designation = p.Designation,
+                        presentDays = load.PostedDays.Count(p.IsPresentOn),
+                        absentDays = load.PostedDays.Count(p.IsAbsentOn),
+                        state = onDay is not { } d
+                            ? string.Empty
+                            : p.IsPresentOn(d) ? "PRESENT"
+                            : p.IsAbsentOn(d) ? "ABSENT"
+                            : string.Empty,
+                        status = onDay is { } s ? p.StatusOn(s) : string.Empty,
+                    })
+                    .ToList();
+
+                return Ok(new
+                {
+                    category = wantEverybody
+                        ? "FACTORY"
+                        : wantTailors ? "TAILOR" : "OTHERS",
+                    fromDate = load.From,
+                    toDate = load.To,
+                    postedDayCount = load.PostedDays.Count,
+                    onDate = onDay,
+                    count = people.Count,
+                    presentCount = people.Count(p => p.state == "PRESENT"),
+                    absentCount = people.Count(p => p.state == "ABSENT"),
+                    people,
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
         /// The people behind the NOT ON A TEAM OR DEPARTMENT row: the
         /// ones neither INDIRECT TOTAL nor DIRECT TOTAL counted. The row
         /// says how many; this says who.

@@ -235,16 +235,15 @@ namespace FactoryManagementSystem.Controllers
                 // The third is why `allocated` on this row is worth
                 // reading: on the first two reasons it is zero, and
                 // anything else is the Teams list being out of date.
-                var attendanceCounted = directMembers
-                    .Select(p => p.Code)
-                    .Concat(indirectMembers
-                        .Where(p => load.PlacedCodes.Contains(p.Code))
-                        .Select(p => p.Code))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                var unplacedMembers = people
-                    .Where(p => !attendanceCounted.Contains(p.Code))
-                    .ToList();
+                //
+                // Worked out by Unplaced() rather than here, because the
+                // drill-down this row opens has to list exactly these
+                // people. A list that is longer or shorter than the
+                // number that opened it is the one thing a drill-down
+                // must never be, and two copies of a rule this
+                // roundabout would not stay the same rule for long.
+                var unplacedMembers = Unplaced(
+                    people, allocatedLineByCode, load.PlacedCodes);
 
                 return Ok(new
                 {
@@ -413,6 +412,80 @@ namespace FactoryManagementSystem.Controllers
                     // What the dialog puts in its own title, so a list of
                     // both halves is not headed with the name of one of
                     // them.
+                    category = wantEverybody
+                        ? "FACTORY"
+                        : wantTailors ? "TAILOR" : "OTHERS",
+                    fromDate = load.From,
+                    toDate = load.To,
+                    postedDayCount = load.PostedDays.Count,
+                    onDate = onDay,
+                    count = people.Count,
+                    presentCount = people.Count(p => p.state == "PRESENT"),
+                    absentCount = people.Count(p => p.state == "ABSENT"),
+                    people,
+                });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
+        /// The people behind the NOT ON A TEAM OR DEPARTMENT row: the
+        /// ones neither INDIRECT TOTAL nor DIRECT TOTAL counted. The row
+        /// says how many; this says who.
+        ///
+        /// The same Unplaced() the row itself is built from, so the list
+        /// can never be longer or shorter than the number that opened it.
+        /// Deliberately NOT the /unallocated list, which answers a
+        /// different question - BAL TO ALL is "nobody has recorded where
+        /// this person works", and this is "no row above this one
+        /// counted them". They overlap and are not the same set: a line
+        /// that is in no team pair puts fully allocated people in here
+        /// and in none of BAL TO ALL.
+        ///
+        /// Answers in the shape /unallocated does, so one dialog serves
+        /// both.
+        [HttpGet("unplaced")]
+        public async Task<IActionResult> UnplacedPeople(
+            string category = "all",
+            DateTime? date = null, DateTime? fromDate = null, DateTime? toDate = null)
+        {
+            try
+            {
+                var load = await LoadAsync(date, fromDate, toDate);
+
+                var wantEverybody = string.Equals(category, "all", StringComparison.OrdinalIgnoreCase);
+                var wantTailors = !string.Equals(category, "others", StringComparison.OrdinalIgnoreCase);
+
+                var onDay = load.PostedDays.Count == 0
+                    ? (DateTime?)null
+                    : load.PostedDays[^1];
+
+                var people = Unplaced(
+                        load.People, load.AllocatedLineByCode, load.PlacedCodes)
+                    .Where(p => wantEverybody || p.IsTailor == wantTailors)
+                    .OrderBy(p => p.Department, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(p => new
+                    {
+                        code = p.Code,
+                        name = p.Name,
+                        department = p.Department,
+                        designation = p.Designation,
+                        presentDays = load.PostedDays.Count(p.IsPresentOn),
+                        absentDays = load.PostedDays.Count(p.IsAbsentOn),
+                        state = onDay is not { } d
+                            ? string.Empty
+                            : p.IsPresentOn(d) ? "PRESENT"
+                            : p.IsAbsentOn(d) ? "ABSENT"
+                            : string.Empty,
+                        status = onDay is { } s ? p.StatusOn(s) : string.Empty,
+                    })
+                    .ToList();
+
+                return Ok(new
+                {
                     category = wantEverybody
                         ? "FACTORY"
                         : wantTailors ? "TAILOR" : "OTHERS",
@@ -819,6 +892,46 @@ namespace FactoryManagementSystem.Controllers
                 absent = AveragePerDay(list, postedDays, (p, d) => p.IsAbsentOn(d)),
                 balToAll = list.Count - allocated,
             };
+        }
+
+        /// Everybody INDIRECT TOTAL and DIRECT TOTAL between them do not
+        /// count, so those two rows plus this one come to TOTAL MANPOWER
+        /// exactly.
+        ///
+        /// Written as the two rows' own tests rather than as a list of
+        /// the ways somebody ends up here, because the ways are what
+        /// change. DIRECT counts a person if a layout put them on a line
+        /// AND that line is in one of the team pairs; INDIRECT counts a
+        /// person's attendance if a work detail placed them. Anybody
+        /// neither test claims is here, and that stays true if a reason
+        /// is added or taken away.
+        ///
+        /// The line check is the one worth saying out loud: Teams is a
+        /// hand-kept list of line numbers, so a line nobody has added to
+        /// it puts its whole strength in this row and in no other. That
+        /// is also why the row reports `allocated` - on every other way
+        /// of landing here it is nought.
+        ///
+        /// Equivalent to the longer form it replaced - directMembers plus
+        /// the placed part of indirectMembers - because a person with no
+        /// line and a work detail is always in some department's row:
+        /// being placed is what keeps them out of the unplaced-sewing
+        /// group, and their work detail's own department is on the list.
+        private static List<Person> Unplaced(
+            IEnumerable<Person> people,
+            IReadOnlyDictionary<string, int> allocatedLineByCode,
+            IReadOnlySet<string> placedCodes)
+        {
+            var teamLines = Teams
+                .SelectMany(t => t.Pairs)
+                .SelectMany(pair => new[] { pair.A, pair.B })
+                .ToHashSet();
+
+            return people
+                .Where(p => allocatedLineByCode.TryGetValue(p.Code, out var line)
+                    ? !teamLines.Contains(line)
+                    : !placedCodes.Contains(p.Code))
+                .ToList();
         }
 
         /// A department row.

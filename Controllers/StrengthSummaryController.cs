@@ -204,6 +204,48 @@ namespace FactoryManagementSystem.Controllers
                     .Where(p => !counted.Contains(p.Code))
                     .ToList();
 
+                // The row that makes the table add up.
+                //
+                // INDIRECT, DIRECT and TOTAL MANPOWER are worked out over
+                // three different sets of people, and the last is not the
+                // first two added together - it is the whole roster,
+                // counted on its own so it goes on matching the TAILOR and
+                // OTHERS cards above the table. So the two totals in the
+                // middle can come to less than the one at the bottom, and
+                // the table reads as though somebody has been lost.
+                //
+                // Defined as the REMAINDER rather than by a rule of its
+                // own: everybody whose attendance neither of the rows
+                // above counted. That makes DIRECT + INDIRECT + this =
+                // TOTAL MANPOWER true by construction, in every column,
+                // whatever the reason a person fell out - and there are
+                // three of them, which is exactly why this is not worth
+                // trying to describe with a condition:
+                //
+                //   - no sewing layout row and no work detail: nobody has
+                //     recorded where this person works at all
+                //   - a department person with no work detail: in the
+                //     department's headcount, but INDIRECT counts the
+                //     attendance of the placed only
+                //   - allocated to a line that is in no team pair above.
+                //     Teams is a hand-kept list of line numbers, so a line
+                //     45 would put its whole strength here and nowhere
+                //     else until somebody adds it
+                //
+                // The third is why `allocated` on this row is worth
+                // reading: on the first two reasons it is zero, and
+                // anything else is the Teams list being out of date.
+                var attendanceCounted = directMembers
+                    .Select(p => p.Code)
+                    .Concat(indirectMembers
+                        .Where(p => load.PlacedCodes.Contains(p.Code))
+                        .Select(p => p.Code))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var unplacedMembers = people
+                    .Where(p => !attendanceCounted.Contains(p.Code))
+                    .ToList();
+
                 return Ok(new
                 {
                     fromDate = from,
@@ -254,6 +296,23 @@ namespace FactoryManagementSystem.Controllers
                     direct = teamRows,
                     directTotal = TeamRow(
                         "", "DIRECT TOTAL", directMembers, postedDays, isTotal: true),
+
+                    // Everybody the two totals above did not count, so the
+                    // three of them come to TOTAL MANPOWER exactly. See
+                    // where unplacedMembers is worked out for why anybody
+                    // is here at all.
+                    //
+                    // No narrowing: this row IS the people the narrowing
+                    // left behind, and narrowing it again would leave a
+                    // remainder of the remainder. `confirmed` is both
+                    // kinds of placement, so `allocated` reads as it does
+                    // on every other row - we know where this person is -
+                    // and on a healthy factory it is zero.
+                    unplacedTotal = DepartmentRow(
+                        "NOT ON A TEAM OR DEPARTMENT", unplacedMembers, postedDays,
+                        load.PlacedCodes
+                            .Concat(allocatedLineByCode.Keys)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase)),
 
                     // Allocated across the whole roster means the same
                     // thing it means on every row above: we know where

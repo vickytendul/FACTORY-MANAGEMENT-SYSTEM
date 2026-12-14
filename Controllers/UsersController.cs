@@ -49,7 +49,14 @@ namespace FactoryManagementSystem.Controllers
             if (request.Role != "Admin" && request.Role != "Supervisor" && request.Role != "IE" && request.Role != "Viewer")
                 return BadRequest(new { Success = false, Message = "Role must be Admin, Supervisor, IE, or Viewer." });
 
-            var employeeCode = request.Username.Trim();
+            // In capitals, the way enrolling stores it, so that an
+            // account made here and an account made there are the same
+            // shape. The employee codes are printed on the cards in
+            // capitals and nobody means a different account by a
+            // different shift key - and an account stored as typed is
+            // one that only opens when the next person types it the
+            // same way, months later, on a phone.
+            var employeeCode = request.Username.Trim().ToUpperInvariant();
 
             // Login is tied to an existing employee record, not an arbitrary
             // username, so every account maps 1:1 to a real Company API

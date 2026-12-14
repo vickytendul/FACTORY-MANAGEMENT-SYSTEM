@@ -108,11 +108,15 @@ namespace FactoryManagementSystem.Services.Alerts
 
             // Graph API versions are retired on a schedule - roughly two
             // years - and a call against a retired one is refused
-            // outright. Set WhatsApp:ApiVersion to whatever Meta is
-            // currently publishing rather than trusting this default to
-            // age well.
+            // outright, which is a feature that works for eighteen
+            // months and then stops on a date nobody wrote down.
+            //
+            // v26.0 is what Meta published in July 2026. Set
+            // WhatsApp:ApiVersion on the host rather than trusting this
+            // to be updated: the host can be changed in a minute when
+            // the retirement notice arrives, and this cannot.
             var version = Setting("ApiVersion") is { Length: > 0 } v
-                ? v : "v21.0";
+                ? v : "v26.0";
 
             var sent = 0;
             var refusals = new List<string>();

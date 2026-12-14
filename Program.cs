@@ -545,7 +545,34 @@ builder.Services.AddSwaggerGen();
 // origin below. Allowing exactly these origins covers every legitimate
 // caller without falling back to AllowAnyOrigin() (which would also
 // accept requests from any arbitrary external website).
-const string HostedFlutterWebOrigin = "https://factorymanagementsystem-1ea9a.web.app";
+// BOTH Firebase domains, not one.
+//
+// Firebase Hosting serves every site on two of its own domains -
+// <project>.web.app and <project>.firebaseapp.com - and they are the
+// same deploy of the same files. Only the first was listed here, so
+// somebody who opened the app on the second reached the login screen
+// normally, typed a correct employee code and PIN, and was told "Could
+// not reach the server": the browser refused the request before it
+// left, and the API never heard about it. Nothing in the log, because
+// nothing arrived.
+//
+// That failure says "your connection" and means "this address", which
+// is the worst thing it could have said - it sends somebody to their
+// wi-fi and away from the one character that is different.
+string[] hostedFlutterWebOrigins =
+[
+    "https://factorymanagementsystem-1ea9a.web.app",
+    "https://factorymanagementsystem-1ea9a.firebaseapp.com",
+];
+
+// Anywhere else the app is legitimately served from - a custom domain,
+// a staging site - as a comma-separated list, so adding one is a
+// setting on the host and not a deploy. Still a list: AllowAnyOrigin
+// would let any website on the internet make a browser carry a signed-
+// in user's requests to this API.
+var configuredOrigins = (builder.Configuration["Cors:Origins"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .ToArray();
 
 builder.Services.AddCors(options =>
 {
@@ -554,7 +581,8 @@ builder.Services.AddCors(options =>
         policy.SetIsOriginAllowed(origin =>
                 Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
                 (uri.Host == "localhost" || uri.Host == "127.0.0.1" ||
-                 origin.Equals(HostedFlutterWebOrigin, StringComparison.OrdinalIgnoreCase)))
+                 hostedFlutterWebOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase) ||
+                 configuredOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)))
               .AllowAnyHeader()
               .AllowAnyMethod();
     });

@@ -416,6 +416,19 @@ if (hasSupabase)
     // screen used to be the only thing taking them, which made the
     // hourly split a record of when somebody had the board open.
     builder.Services.AddHostedService<FactoryManagementSystem.Services.Production.HourlySnapshotService>();
+    // And, at the same moment those readings land, the one question
+    // nobody was asking of them: has a line that was working stopped?
+    // The figures always knew; until this, only the evening report
+    // looked. Here rather than on a timer of its own because this is
+    // the moment the answer can change - see LineStopWatcher.
+    //
+    // The sender is off unless WhatsApp:Token, WhatsApp:PhoneNumberId
+    // and WhatsApp:To are all set, so this ships and runs before the
+    // Meta account behind it exists: the stops are still worked out and
+    // still written down, with nowhere to send them yet.
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Alerts.LineStopAlertRepository>();
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Alerts.WhatsAppSender>();
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Alerts.LineStopWatcher>();
     // Machine requests - a line calling for a mechanic. Same terms
     // again, and the same shape as the feeding requests beside them.
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Machine.MachineRequestRepository>();

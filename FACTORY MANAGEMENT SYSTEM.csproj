@@ -26,4 +26,24 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.2.3" />
   </ItemGroup>
 
+  <!-- The tests are a project of their own, in Tests/, and this is what
+       keeps them out of this one.
+
+       The repository root and this project's folder are the same place,
+       so anything added beside the API is inside it as far as the SDK's
+       globs are concerned: without these removes, the test sources and
+       their build output are swept into the API, and the API stops
+       compiling because it has no test framework.
+
+       Nothing here affects the deploy. The Dockerfile restores and
+       publishes this csproj by name, and this csproj does not reference
+       the test project - so Render never restores, builds or ships a
+       line of it. -->
+  <ItemGroup>
+    <Compile Remove="Tests/**" />
+    <Content Remove="Tests/**" />
+    <None Remove="Tests/**" />
+    <EmbeddedResource Remove="Tests/**" />
+  </ItemGroup>
+
 </Project>

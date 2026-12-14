@@ -133,6 +133,7 @@ namespace FactoryManagementSystem.Services.Production
                     _log.LogInformation(
                         "Hourly reading kept for {Lines} line(s), slot {Slot}.",
                         written, slotIndex?.ToString() ?? "last ended");
+                    await WatchAsync(slotIndex, stop);
                     return;
                 }
 
@@ -145,6 +146,44 @@ namespace FactoryManagementSystem.Services.Production
                 }
 
                 if (!await Wait(RetryAfter, stop)) return;
+            }
+        }
+
+        /// Asks whether any line stopped in the hour just written.
+        ///
+        /// Here rather than on a timer of its own because this is the
+        /// moment the answer changes: the readings have just landed,
+        /// and until the next hour closes nothing can make the answer
+        /// different. See LineStopWatcher for the rule it applies.
+        ///
+        /// The catch-up read at startup is watched too, and on purpose.
+        /// An instance that was down at 11:02 is an instance that never
+        /// asked about the ten o'clock hour, and the alert table's
+        /// unique row per line per hour is what makes asking twice
+        /// harmless.
+        ///
+        /// Nothing here is allowed to disturb the reading. The readings
+        /// are the record; an alert is a courtesy on top of it, and a
+        /// courtesy that throws must not cost the hour.
+        private async Task WatchAsync(int? slotIndex, CancellationToken stop)
+        {
+            try
+            {
+                var index = slotIndex
+                    ?? ShiftSlots.LastEnded(
+                        TimeOnly.FromDateTime(HourlyProductionService.FloorNow))?.Index;
+                if (index == null) return;
+
+                using var scope = _services.CreateScope();
+                var watcher = scope.ServiceProvider
+                    .GetService<Alerts.LineStopWatcher>();
+                if (watcher == null) return;
+
+                await watcher.CheckAsync(index.Value, stop);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Line stop check failed.");
             }
         }
 

@@ -91,6 +91,28 @@ namespace FactoryManagementSystem.Services.Alerts
             && Setting("PhoneNumberId").Length > 0
             && Recipients().Count > 0;
 
+        /// What is set up, for somebody trying to find out why no
+        /// message arrived.
+        ///
+        /// The token is reported as a yes or a no and never as itself.
+        /// It is the one credential here that can write to the
+        /// factory's customers, and an endpoint that hands it back -
+        /// even to an administrator, even over https - is a credential
+        /// sitting in a browser history and a proxy log. The numbers
+        /// come back masked for the same reason in smaller: enough to
+        /// see WHICH numbers are set, not enough to be a list of
+        /// managers' mobiles.
+        public object Describe() => new
+        {
+            configured = Configured,
+            hasToken = Setting("Token").Length > 0,
+            senderId = Setting("PhoneNumberId"),
+            recipients = Recipients().Select(Mask).ToArray(),
+            template = Setting("Template") is { Length: > 0 } t ? t : "line_stopped",
+            language = Setting("Language") is { Length: > 0 } l ? l : "en",
+            apiVersion = Setting("ApiVersion") is { Length: > 0 } v ? v : "v26.0",
+        };
+
         /// Sends [parameters] through the configured template, in order:
         /// they fill {{1}}, {{2}}, {{3}} as the template numbers them.
         public async Task<Result> SendAsync(

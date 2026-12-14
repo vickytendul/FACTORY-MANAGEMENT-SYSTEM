@@ -594,6 +594,37 @@ var app = builder.Build();
 // Middleware
 // =====================================================
 
+// A crash must say so, in words, in the shape every other answer
+// here has.
+//
+// Without this, an unhandled exception leaves 500 with an empty body.
+// The Flutter client cannot read nothing, so it falls back to its
+// own worst guess and prints "Could not reach the server. Check your
+// connection and try again." - and somebody then spends an afternoon
+// on a connection that was never broken, in front of a server that
+// answered in half a second and wrote down why it failed.
+//
+// Outermost, so it also covers anything thrown before a controller is
+// reached. The message is deliberately plain: what went wrong belongs
+// in the log, not on a login screen on the factory floor.
+app.UseExceptionHandler(branch => branch.Run(async context =>
+{
+    var thrown = context.Features
+        .Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+
+    app.Logger.LogError(thrown,
+        "Unhandled error at {Method} {Path}",
+        context.Request.Method, context.Request.Path);
+
+    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    context.Response.ContentType = "application/json";
+    await context.Response.WriteAsJsonAsync(new
+    {
+        Success = false,
+        Message = "Something went wrong at our end. Please try again.",
+    });
+}));
+
 app.UseSwagger();
 app.UseSwaggerUI();
 

@@ -202,17 +202,45 @@ namespace FactoryManagementSystem.Controllers
             const int targetWorkFactor = 12;
             if (storedWorkFactor > targetWorkFactor)
             {
-                var newHash = BCrypt.Net.BCrypt.HashPassword(request.Password, targetWorkFactor);
-                await _users.SetPasswordHashAsync(user.Username, newHash);
-                LogStage($"Password rehashed (work factor {storedWorkFactor} -> {targetWorkFactor})");
+                // Saving the cheaper hash is housekeeping for next time.
+                // If it fails, this login is still a good login.
+                try
+                {
+                    var newHash = BCrypt.Net.BCrypt.HashPassword(request.Password, targetWorkFactor);
+                    await _users.SetPasswordHashAsync(user.Username, newHash);
+                    LogStage($"Password rehashed (work factor {storedWorkFactor} -> {targetWorkFactor})");
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex,
+                        "Password could not be rehashed for {User}; signing in anyway",
+                        user.Username);
+                }
             }
 
             // After the password is verified and before the token is
             // made, so the token carries where this person works today
             // rather than where they worked when somebody last typed it
             // in.
-            await RefreshRoleAsync(user);
-            LogStage("Access tier refreshed");
+            //
+            // Wrapped, because this reads payroll and writes the user
+            // back, and neither of those is the password. Somebody who
+            // typed the right PIN has already proved who they are; a
+            // bookkeeping errand that fails afterwards must not turn
+            // that into a locked door. The role already on the account
+            // stands for this session, and the next login tries again.
+            try
+            {
+                await RefreshRoleAsync(user);
+                LogStage("Access tier refreshed");
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex,
+                    "Access tier could not be refreshed for {User}; "
+                    + "signing in with the role already on the account",
+                    user.Username);
+            }
 
             var token = await TokenForAsync(user, request.Device, request.Platform);
             LogStage("JWT generation completed");

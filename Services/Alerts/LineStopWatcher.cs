@@ -219,8 +219,18 @@ namespace FactoryManagementSystem.Services.Alerts
 
             // In the order the approved template numbers them: {{1}}
             // the line, {{2}} the hour, {{3}} the day's total.
+            //
+            // The line goes in as the NUMBER alone, not as "Line 5".
+            // The template reads "Line {{1}} has stopped", so the word
+            // is already in the approved wording and sending it again
+            // here would put it on the wall twice.
+            //
+            // The word has to live in the template rather than in this
+            // parameter, because Meta rejects a template whose body
+            // begins with a variable - so "{{1}} has stopped" is not a
+            // wording that can be approved in the first place.
             var result = await _whatsApp.SendAsync(
-                [line, slot.Label, total], stop);
+                [lineId.ToString(), slot.Label, total], stop);
 
             await Mark(claim.Value, result.Delivered, result.Note);
         }

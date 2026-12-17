@@ -95,10 +95,50 @@ namespace FactoryManagementSystem.Controllers
         private async Task RefreshRoleAsync(AppUser user)
         {
             var tier = await _access.TierForAsync(user.Username);
-            if (tier == null || tier == user.Role) return;
+            if (tier == null)
+            {
+                // Said rather than passed over. "Nothing happened" and
+                // "payroll could not be reached" look identical from the
+                // outside, and the difference is the whole of why a role
+                // is wrong.
+                _log.LogInformation(
+                    "Access tier unknown for {User}; keeping the stored role {Role}",
+                    user.Username, user.Role);
+                return;
+            }
 
-            await _users.SetRoleAsync(user.Username, tier);
+            if (tier == user.Role) return;
+
+            // The session first, the stores second.
+            //
+            // The menu somebody is shown comes from the token, and the
+            // token is built from THIS object a few lines further on.
+            // Setting it only after the write meant that a store which
+            // refused the update also held the session on the old tier -
+            // which is how a line leader went on being shown the
+            // supervisors' menu for weeks after payroll had said what
+            // her job was, with a caught exception the only trace.
+            //
+            // Nothing is lost by letting the session have it first: the
+            // tier is derived from payroll at every login, so a write
+            // that failed today is simply attempted again tomorrow.
+            var was = user.Role;
             user.Role = tier;
+
+            try
+            {
+                await _users.SetRoleAsync(user.Username, tier);
+                _log.LogInformation(
+                    "Access tier for {User}: {Was} -> {Tier}",
+                    user.Username, was, tier);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex,
+                    "Access tier for {User} is {Tier} but could not be stored; "
+                    + "this session has it, the next login will derive it again",
+                    user.Username, tier);
+            }
         }
 
         /// A token for a line display, with nobody to sign in.

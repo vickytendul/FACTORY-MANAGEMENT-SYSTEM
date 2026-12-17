@@ -13,9 +13,11 @@ namespace FactoryManagementSystem.Services.Users
     /// mode, not fewer - which is the opposite of the reason this
     /// migration was started. Check the log is quiet, then go to supabase.
     ///
-    /// A Supabase failure is logged at Error level and swallowed. Firebase
-    /// has already committed by then, so there is nothing left to undo, and
-    /// failing the request would report failure for work that succeeded.
+    /// A write that one store refuses is logged at Error level and
+    /// swallowed: the other store has it, there is nothing left to undo,
+    /// and failing the request would report failure for work that
+    /// succeeded. Only a write BOTH stores refuse is raised, because only
+    /// then is there nothing to report success about.
     ///
     /// The password hash is never logged, here or anywhere else. A
     /// mismatch on it is reported as the field's name alone.
@@ -130,60 +132,64 @@ namespace FactoryManagementSystem.Services.Users
             return primary;
         }
 
-        public async Task CreateAsync(AppUser user)
+        /// Both stores get the write, and one of them refusing is not the
+        /// end of it.
+        ///
+        /// The firebase write used to sit OUTSIDE the guard that the
+        /// supabase one sat inside, so a Firestore refusal threw before
+        /// Supabase was reached and the write landed in neither store.
+        /// On the login path that is how a role refresh became a caught
+        /// exception and somebody went on carrying a job they had left.
+        ///
+        /// Each store now gets its own attempt and its own line in the
+        /// log. Only a pair of failures is raised to the caller, because
+        /// only then has nothing at all been written.
+        private async Task BothAsync(
+            string what, string username, Func<IUserRepository, Task> write)
         {
-            await _firebase.CreateAsync(user);
+            Exception? firebaseFailed = null;
             try
             {
-                await _supabase.CreateAsync(user);
+                await write(_firebase);
+            }
+            catch (Exception ex)
+            {
+                firebaseFailed = ex;
+                _log.LogError(
+                    ex, "USER DUAL-WRITE firebase {What} failed: {User}", what, username);
+            }
+
+            try
+            {
+                await write(_supabase);
             }
             catch (Exception ex)
             {
                 _log.LogError(
-                    ex, "USER DUAL-WRITE supabase create failed: {User}", user.Username);
+                    ex, "USER DUAL-WRITE supabase {What} failed: {User}", what, username);
+
+                if (firebaseFailed != null)
+                {
+                    throw new AggregateException(
+                        $"Neither store accepted the {what} for {username}.",
+                        firebaseFailed, ex);
+                }
             }
         }
 
-        public async Task SetPasswordHashAsync(string username, string passwordHash)
-        {
-            await _firebase.SetPasswordHashAsync(username, passwordHash);
-            try
-            {
-                await _supabase.SetPasswordHashAsync(username, passwordHash);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(
-                    ex, "USER DUAL-WRITE supabase password update failed: {User}", username);
-            }
-        }
+        public Task CreateAsync(AppUser user) =>
+            BothAsync("create", user.Username, r => r.CreateAsync(user));
 
-        public async Task SetActiveAsync(string username, bool isActive)
-        {
-            await _firebase.SetActiveAsync(username, isActive);
-            try
-            {
-                await _supabase.SetActiveAsync(username, isActive);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(
-                    ex, "USER DUAL-WRITE supabase status update failed: {User}", username);
-            }
-        }
+        public Task SetPasswordHashAsync(string username, string passwordHash) =>
+            BothAsync(
+                "password update", username,
+                r => r.SetPasswordHashAsync(username, passwordHash));
 
-        public async Task SetRoleAsync(string username, string role)
-        {
-            await _firebase.SetRoleAsync(username, role);
-            try
-            {
-                await _supabase.SetRoleAsync(username, role);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(
-                    ex, "USER DUAL-WRITE supabase role update failed: {User}", username);
-            }
-        }
+        public Task SetActiveAsync(string username, bool isActive) =>
+            BothAsync(
+                "status update", username, r => r.SetActiveAsync(username, isActive));
+
+        public Task SetRoleAsync(string username, string role) =>
+            BothAsync("role update", username, r => r.SetRoleAsync(username, role));
     }
 }

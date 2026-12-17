@@ -55,15 +55,46 @@ namespace FactoryManagementSystem.Services.Users
             return capitals == name ? null : await ExactlyAsync(capitals);
         }
 
-        private async Task<AppUser?> ExactlyAsync(string name)
+        private async Task<AppUser?> ExactlyAsync(string name) =>
+            (await ByFieldAsync(name))?.ConvertTo<AppUser>();
+
+        private async Task<DocumentSnapshot?> ByFieldAsync(string name)
         {
             var snapshot = await _firestore.Users
                 .WhereEqualTo(nameof(AppUser.Username), name)
                 .Limit(1)
                 .GetSnapshotAsync();
 
-            var doc = snapshot.Documents.FirstOrDefault();
-            return doc == null ? null : doc.ConvertTo<AppUser>();
+            return snapshot.Documents.FirstOrDefault();
+        }
+
+        /// The document to write to, found the way the reader finds it.
+        ///
+        /// The three writers below used to take Document(username) - the
+        /// document ID - while the reader queries the Username FIELD and
+        /// retries in capitals. Those are two different keys. Where they
+        /// disagree, every write found no document, returned without
+        /// doing anything, and said nothing: a role that will not change,
+        /// a PIN that will not reset. It looks like the store ignoring
+        /// you because that is exactly what it is doing.
+        ///
+        /// The ID is still tried first, because for every account the
+        /// enrolment made the two ARE the same and that is one read
+        /// rather than a query.
+        private async Task<DocumentReference?> DocumentForAsync(string username)
+        {
+            var name = (username ?? string.Empty).Trim();
+            if (name.Length == 0) return null;
+
+            var byId = _firestore.Users.Document(name);
+            if ((await byId.GetSnapshotAsync()).Exists) return byId;
+
+            var byField = await ByFieldAsync(name);
+            if (byField != null) return byField.Reference;
+
+            var capitals = name.ToUpperInvariant();
+            if (capitals == name) return null;
+            return (await ByFieldAsync(capitals))?.Reference;
         }
 
         public async Task<List<AppUser>> GetAllAsync()
@@ -85,25 +116,22 @@ namespace FactoryManagementSystem.Services.Users
 
         public async Task SetPasswordHashAsync(string username, string passwordHash)
         {
-            var doc = _firestore.Users.Document(username);
-            var snapshot = await doc.GetSnapshotAsync();
-            if (!snapshot.Exists) return;
+            var doc = await DocumentForAsync(username);
+            if (doc == null) return;
             await doc.UpdateAsync(nameof(AppUser.PasswordHash), passwordHash);
         }
 
         public async Task SetActiveAsync(string username, bool isActive)
         {
-            var doc = _firestore.Users.Document(username);
-            var snapshot = await doc.GetSnapshotAsync();
-            if (!snapshot.Exists) return;
+            var doc = await DocumentForAsync(username);
+            if (doc == null) return;
             await doc.UpdateAsync(nameof(AppUser.IsActive), isActive);
         }
 
         public async Task SetRoleAsync(string username, string role)
         {
-            var doc = _firestore.Users.Document(username);
-            var snapshot = await doc.GetSnapshotAsync();
-            if (!snapshot.Exists) return;
+            var doc = await DocumentForAsync(username);
+            if (doc == null) return;
             await doc.UpdateAsync(nameof(AppUser.Role), role);
         }
     }

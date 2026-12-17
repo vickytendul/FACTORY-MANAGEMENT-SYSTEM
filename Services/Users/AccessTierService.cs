@@ -116,7 +116,17 @@ namespace FactoryManagementSystem.Services.Users
                 return null;
             }
 
-            if (person == null) return null;
+            if (person == null)
+            {
+                // The third way this can come back null, and the only one
+                // that used to leave no trace at all. A code payroll does
+                // not know and payroll being unreachable are different
+                // problems with the same symptom - a role that never
+                // changes - so the log says which.
+                _logger.LogInformation(
+                    "Access tier: {Code} is not on today's payroll roster", code);
+                return null;
+            }
 
             string? section = null;
             if (_departments != null)
@@ -139,7 +149,18 @@ namespace FactoryManagementSystem.Services.Users
                 }
             }
 
-            return Tier(section, person.DeptName, person.DesignationName);
+            var tier = Tier(section, person.DeptName, person.DesignationName);
+
+            // What the rule decided and the three words it decided it
+            // from. Without this, a tier that comes out wrong can only be
+            // chased by guessing at which of the three the floor and
+            // payroll disagree about.
+            _logger.LogInformation(
+                "Access tier for {Code}: {Tier} "
+                + "(section {Section}, department {Department}, designation {Designation})",
+                code, tier, section ?? "-", person.DeptName, person.DesignationName);
+
+            return tier;
         }
 
         /// The rule itself, pure and in one place so it can be read

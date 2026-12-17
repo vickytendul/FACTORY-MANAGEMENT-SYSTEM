@@ -15,7 +15,7 @@ namespace FactoryManagementSystem.Controllers
     {
         private readonly ApplicationDbContext _context;
         private readonly FirestoreService _firestore;
-        private readonly LineAllocationSummaryService _lineAllocationSummaryService;
+        private readonly LineAllocationSummaryRebuildQueue _summaryRebuilds;
 
         /// This endpoint writes straight to the Firestore collection (it is
         /// the one-off SQL -> Firestore import), so it is not routed through
@@ -27,14 +27,14 @@ namespace FactoryManagementSystem.Controllers
         public LayoutMasterMigrationController(
             ApplicationDbContext context,
             FirestoreService firestore,
-            LineAllocationSummaryService lineAllocationSummaryService,
+            LineAllocationSummaryRebuildQueue summaryRebuilds,
             ILayoutRepository layouts,
             IConfiguration configuration)
         {
             _layouts = layouts;
             _context = context;
             _firestore = firestore;
-            _lineAllocationSummaryService = lineAllocationSummaryService;
+            _summaryRebuilds = summaryRebuilds;
             _layoutsSource = (configuration["Layouts:Source"] ?? "firebase").Trim().ToLowerInvariant();
         }
 
@@ -73,7 +73,7 @@ namespace FactoryManagementSystem.Controllers
                 _layouts.InvalidateLayoutMastersCache();
                 // Source write already committed successfully above - a
                 // summary rebuild failure here must never fail this response.
-                await _lineAllocationSummaryService.RebuildAllBestEffortAsync();
+                _summaryRebuilds.Request();
 
                 return Ok(new
                 {

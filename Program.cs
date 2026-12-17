@@ -95,6 +95,14 @@ builder.Services.AddSingleton<FirestoreService>();
 builder.Services.AddSingleton<SummaryService>();
 builder.Services.AddSingleton<LineStrengthReportService>();
 builder.Services.AddSingleton<LineAllocationSummaryService>();
+
+// Registered twice on purpose: once so write paths can inject it and ask
+// for a rebuild, and once as the hosted service that actually runs them.
+// AddHostedService alone would construct a SECOND instance, and a
+// controller would then be signalling a queue nobody was reading.
+builder.Services.AddSingleton<LineAllocationSummaryRebuildQueue>();
+builder.Services.AddHostedService(sp =>
+    sp.GetRequiredService<LineAllocationSummaryRebuildQueue>());
 builder.Services.AddSingleton<CompanyApiClient>();
 builder.Services.AddSingleton<CompanyAttendanceService>();
 builder.Services.AddSingleton<ProductionLineService>();

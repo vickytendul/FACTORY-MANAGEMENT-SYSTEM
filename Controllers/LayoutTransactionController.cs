@@ -14,7 +14,7 @@ namespace FactoryManagementSystem.Controllers
         private readonly ApplicationDbContext _context;
         private readonly SummaryService _summaryService;
         private readonly CompanyApiClient _companyApiClient;
-        private readonly LineAllocationSummaryService _lineAllocationSummaryService;
+        private readonly LineAllocationSummaryRebuildQueue _summaryRebuilds;
         private readonly ILayoutRepository _layouts;
 
         /// Reserves a document id for each new allocation before it is
@@ -30,7 +30,7 @@ namespace FactoryManagementSystem.Controllers
             ApplicationDbContext context,
             SummaryService summaryService,
             CompanyApiClient companyApiClient,
-            LineAllocationSummaryService lineAllocationSummaryService,
+            LineAllocationSummaryRebuildQueue summaryRebuilds,
             ILayoutRepository layouts,
             ILayoutIdAllocator ids)
         {
@@ -39,7 +39,7 @@ namespace FactoryManagementSystem.Controllers
             _context = context;
             _summaryService = summaryService;
             _companyApiClient = companyApiClient;
-            _lineAllocationSummaryService = lineAllocationSummaryService;
+            _summaryRebuilds = summaryRebuilds;
         }
 
         [HttpPost]
@@ -51,7 +51,7 @@ namespace FactoryManagementSystem.Controllers
                 _layouts.InvalidateLayoutTransactionsCache();
                 // Source write already committed successfully above - a
                 // summary rebuild failure here must never fail this response.
-                await _lineAllocationSummaryService.RebuildAllBestEffortAsync();
+                _summaryRebuilds.Request();
                 return Ok(new { Success = true, Message = "Layout Allocation Saved Successfully." });
             }
             catch (Exception ex)
@@ -69,7 +69,7 @@ namespace FactoryManagementSystem.Controllers
                 _layouts.InvalidateLayoutTransactionsCache();
                 // Source write already committed successfully above - a
                 // summary rebuild failure here must never fail this response.
-                await _lineAllocationSummaryService.RebuildAllBestEffortAsync();
+                _summaryRebuilds.Request();
                 return Ok(new { Success = true, Message = "Layout Allocation Updated Successfully." });
             }
             catch (Exception ex)
@@ -623,7 +623,7 @@ namespace FactoryManagementSystem.Controllers
             // Source write (the atomic release transaction above) already
             // committed successfully - a summary rebuild failure here must
             // never fail this response.
-            await _lineAllocationSummaryService.RebuildAllBestEffortAsync();
+            _summaryRebuilds.Request();
 
             return releasedCodes.Count;
         }

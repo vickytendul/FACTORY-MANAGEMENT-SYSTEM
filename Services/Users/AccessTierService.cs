@@ -165,13 +165,16 @@ namespace FactoryManagementSystem.Services.Users
             // The three who can open and close other people's accounts.
             if (desig is "GM-OPERATIONS" or "FACTORY MANAGER" or "AGM") return Admin;
 
-            // The line leaders, who get one page: the feeding request.
+            // The line leaders, who get four pages: the dashboard, the
+            // layout allocation, the feeding request and the line
+            // display. All four are about the line they are standing at.
             //
             // They used to fall into Production with the supervisors and
-            // the recorders and saw the eleven screens that tier opens.
-            // A line leader stands at a line; the one thing this
-            // application is for them is asking for the next bundle, and
-            // the rest was a menu to scroll past.
+            // the recorders and saw every screen that tier opens. A line
+            // leader stands at a line; what this application is for them
+            // is what the line is doing and asking for the next bundle,
+            // and the reports and the skill records were a menu to
+            // scroll past.
             //
             // By DESIGNATION and ahead of every section test, because
             // that is what was asked for - every line leader, wherever

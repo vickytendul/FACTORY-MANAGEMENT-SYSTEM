@@ -34,14 +34,76 @@ namespace FactoryManagementSystem.Controllers
         /// terms AccessTierService is given the repository on.
         private readonly DepartmentLayoutRepository? _departments;
 
+        /// Payroll, for the names.
+        ///
+        /// Not EmployeeMaster: somebody is put on a TRAINING AND
+        /// DEVELOPMENT work detail the week they join, and the sheet
+        /// came back with forty-eight codes and no names because the
+        /// master had not heard of any of them yet. The department
+        /// layout is read off payroll for exactly this reason, and the
+        /// sheet built on top of it has to read off the same roster.
+        private readonly CompanyApiClient _companyApi;
+
+        private const int CompCode = 17;
+
         public TrainingController(
             FirestoreService firestore,
             IEmployeeRepository employees,
+            CompanyApiClient companyApi,
             DepartmentLayoutRepository? departments = null)
         {
             _firestore = firestore;
             _employees = employees;
+            _companyApi = companyApi;
             _departments = departments;
+        }
+
+        /// Names by employee code: payroll first, the employee master
+        /// behind it.
+        ///
+        /// Both, because neither is complete on its own. Payroll knows
+        /// the new starters the master has not caught up with; the
+        /// master keeps somebody payroll has released, and a trainee who
+        /// left halfway through should still have a name on last month's
+        /// sheet.
+        private async Task<Dictionary<string, string>> NamesAsync()
+        {
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                foreach (var employee in await _employees.GetAllAsync())
+                {
+                    var code = (employee.EmployeeCode ?? string.Empty).Trim();
+                    if (code.Length == 0) continue;
+                    names[code] = employee.EmployeeName;
+                }
+            }
+            catch
+            {
+                // The master is the fallback, not the answer - carry on.
+            }
+
+            try
+            {
+                // Employee_Att returns the roster only for a range
+                // including the current day, so this asks for today both
+                // ways, the same as the department layout does.
+                var today = DateTime.Now.Date;
+                foreach (var employee in await _companyApi.FetchEmployeesAsync(CompCode, today, today))
+                {
+                    var code = (employee.Tno ?? string.Empty).Trim();
+                    var name = (employee.Name ?? string.Empty).Trim();
+                    if (code.Length == 0 || name.Length == 0) continue;
+                    names[code] = name;
+                }
+            }
+            catch
+            {
+                // A payroll outage leaves whatever the master knew.
+            }
+
+            return names;
         }
 
         /// The department trainees are allocated to, as payroll spells it.
@@ -224,11 +286,7 @@ namespace FactoryManagementSystem.Controllers
 
                 if (missing.Count > 0)
                 {
-                    var roster = (await _employees.GetAllAsync())
-                        .GroupBy(e => (e.EmployeeCode ?? string.Empty).Trim(),
-                            StringComparer.OrdinalIgnoreCase)
-                        .ToDictionary(g => g.Key, g => g.First().EmployeeName,
-                            StringComparer.OrdinalIgnoreCase);
+                    var roster = await NamesAsync();
 
                     foreach (var code in missing)
                     {
@@ -340,9 +398,19 @@ namespace FactoryManagementSystem.Controllers
             if (body.DailyTarget < 0)
                 return BadRequest(new { success = false, message = "A target cannot be negative." });
 
-            var employee = await _employees.FindByCodeAsync(code);
-            if (employee == null)
-                return BadRequest(new { success = false, message = $"{code} is not on the employee roster." });
+            // Payroll as well as the master, because a trainee is
+            // usually too new to be in the master - refusing them here
+            // would refuse exactly the people this sheet is for.
+            var names = await NamesAsync();
+            if (!names.TryGetValue(code, out var employeeName)
+                || string.IsNullOrWhiteSpace(employeeName))
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = $"{code} is on neither payroll nor the employee master.",
+                });
+            }
 
             var alreadyOn = (await _firestore.TrainingAssignments
                     .WhereEqualTo(nameof(TrainingAssignment.EmployeeCode), code)
@@ -356,7 +424,7 @@ namespace FactoryManagementSystem.Controllers
                 return BadRequest(new
                 {
                     success = false,
-                    message = $"{employee.EmployeeName} is already learning {operation}.",
+                    message = $"{employeeName} is already learning {operation}.",
                 });
 
             var now = DateTime.UtcNow;
@@ -365,7 +433,7 @@ namespace FactoryManagementSystem.Controllers
             await document.SetAsync(new TrainingAssignment
             {
                 EmployeeCode = code,
-                EmployeeName = employee.EmployeeName,
+                EmployeeName = employeeName,
                 LineId = body.LineId,
                 LineName = (body.LineName ?? string.Empty).Trim(),
                 CcId = body.CcId,
@@ -379,7 +447,7 @@ namespace FactoryManagementSystem.Controllers
                 UpdatedAt = now,
             });
 
-            return Ok(new { success = true, id = document.Id, employeeName = employee.EmployeeName });
+            return Ok(new { success = true, id = document.Id, employeeName });
         }
 
         /// Change where a trainee is, what they are learning, or the

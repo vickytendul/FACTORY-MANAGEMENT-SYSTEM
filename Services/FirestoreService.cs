@@ -58,6 +58,8 @@ namespace FactoryManagementSystem.Services
         public CollectionReference OperationIdLookup => _db.Collection("OperationIdLookup");
         public CollectionReference Users => _db.Collection("Users");
         public CollectionReference Settings => _db.Collection("Settings");
+        public CollectionReference TrainingAssignments => _db.Collection("TrainingAssignments");
+        public CollectionReference TrainingDailyOutputs => _db.Collection("TrainingDailyOutputs");
 
         // ─── Cached reference data ───────────────────────────────────────
         // Zones/Lines/CCs/LayoutMasters change rarely but were being re-read

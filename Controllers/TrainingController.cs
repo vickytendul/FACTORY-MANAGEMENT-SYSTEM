@@ -1,5 +1,6 @@
 using FactoryManagementSystem.Entities;
 using FactoryManagementSystem.Services;
+using FactoryManagementSystem.Services.Departments;
 using FactoryManagementSystem.Services.Employees;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -25,11 +26,79 @@ namespace FactoryManagementSystem.Controllers
         private readonly FirestoreService _firestore;
         private readonly IEmployeeRepository _employees;
 
+        /// The department layouts, which is where trainees actually stand.
+        ///
+        /// Optional on purpose: they live only on Supabase, so a
+        /// Firestore-only deployment resolves null here and the sheet
+        /// still opens with whoever has been added to it by hand. Same
+        /// terms AccessTierService is given the repository on.
+        private readonly DepartmentLayoutRepository? _departments;
+
         public TrainingController(
-            FirestoreService firestore, IEmployeeRepository employees)
+            FirestoreService firestore,
+            IEmployeeRepository employees,
+            DepartmentLayoutRepository? departments = null)
         {
             _firestore = firestore;
             _employees = employees;
+            _departments = departments;
+        }
+
+        /// The department trainees are allocated to, as payroll spells it.
+        ///
+        /// Compared on letters alone, so TRAINING & DEVELOPMENT, a double
+        /// space or a difference in case all still match. The name is
+        /// typed into Layout Master rather than picked from a table -
+        /// TRAING AND DEVELOPMENT was carried for a while before somebody
+        /// renamed it - so matching the exact string would be matching a
+        /// spelling nobody guaranteed.
+        private const string TrainingDepartmentKey = "TRAININGANDDEVELOPMENT";
+
+        private static string DepartmentKey(string? name) =>
+            new string((name ?? string.Empty)
+                .Where(char.IsLetterOrDigit)
+                .Select(char.ToUpperInvariant)
+                .ToArray());
+
+        /// Who payroll has standing in the training department today, by
+        /// employee code, with the work detail they are on.
+        ///
+        /// Empty when there is no Supabase, when no training department
+        /// has been laid out yet, or when the lookup fails: the sheet is
+        /// worth opening without it, and a page that refuses to load
+        /// because a second source was unreachable is a page nobody can
+        /// use to write down today's pieces.
+        private async Task<Dictionary<string, string>> TrainingDepartmentAsync()
+        {
+            var empty = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (_departments == null) return empty;
+
+            try
+            {
+                var department = (await _departments.GetDepartmentsWithLayoutsAsync())
+                    .FirstOrDefault(d => DepartmentKey(d) == TrainingDepartmentKey);
+
+                if (department == null) return empty;
+
+                var details = (await _departments.GetWorkDetailsAsync(department))
+                    .ToDictionary(d => d.Id, d => d.WorkDetail ?? string.Empty);
+
+                var allocations = await _departments.GetActiveAllocationsAsync(department);
+
+                var byCode = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var allocation in allocations)
+                {
+                    var code = (allocation.EmployeeCode ?? string.Empty).Trim();
+                    if (code.Length == 0) continue;
+                    byCode[code] = details.GetValueOrDefault(allocation.WorkDetailId) ?? string.Empty;
+                }
+
+                return byCode;
+            }
+            catch
+            {
+                return empty;
+            }
         }
 
         private static string DayKey(DateTime? date) =>
@@ -46,7 +115,18 @@ namespace FactoryManagementSystem.Controllers
 
         /// The whole sheet.
         ///
-        /// Every figure on it is derived from the daily rows rather than
+        /// Opens with everybody standing in the TRAINING AND DEVELOPMENT
+        /// department, not only those somebody has already typed in. A
+        /// trainee is put on a work detail there as part of being put in
+        /// training at all, and asking a trainer to type the same person
+        /// in a second time is asking for a sheet that is quietly short
+        /// of whoever they forgot.
+        ///
+        /// Those extra rows carry no operation and no target yet, and
+        /// say so. They are a prompt, not a record: nothing is written
+        /// for them until somebody says what they are learning.
+        ///
+        /// Every figure here is derived from the daily rows rather than
         /// stored: days is how many there are, total is their sum. A
         /// stored total and the rows behind it part company the first
         /// time somebody corrects a day, and only the rows can be
@@ -59,6 +139,7 @@ namespace FactoryManagementSystem.Controllers
             [FromQuery] DateTime? date = null)
         {
             var today = DayKey(date);
+            var inDepartment = await TrainingDepartmentAsync();
 
             var assignmentDocs = (await _firestore.TrainingAssignments.GetSnapshotAsync())
                 .Documents
@@ -95,37 +176,97 @@ namespace FactoryManagementSystem.Controllers
                             (double)total / (x.Record.DailyTarget * dayCount) * 100, 1)
                         : null;
 
-                    return new
+                    return new TrainingRow
                     {
-                        id = x.Id,
-                        employeeCode = x.Record.EmployeeCode,
-                        employeeName = x.Record.EmployeeName,
-                        lineId = x.Record.LineId,
-                        lineName = x.Record.LineName,
-                        ccId = x.Record.CcId,
-                        ccNo = x.Record.CcNo,
-                        operationName = x.Record.OperationName,
-                        dailyTarget = x.Record.DailyTarget,
-                        startDate = x.Record.StartDate,
-                        isActive = x.Record.IsActive,
-                        completedDate = x.Record.CompletedDate,
-                        noOfDays = dayCount,
-                        totalProduction = total,
-                        efficiency,
+                        Id = x.Id,
+                        EmployeeCode = x.Record.EmployeeCode,
+                        EmployeeName = x.Record.EmployeeName,
+                        LineId = x.Record.LineId,
+                        LineName = x.Record.LineName,
+                        CcId = x.Record.CcId,
+                        CcNo = x.Record.CcNo,
+                        OperationName = x.Record.OperationName,
+                        DailyTarget = x.Record.DailyTarget,
+                        StartDate = x.Record.StartDate,
+                        IsActive = x.Record.IsActive,
+                        CompletedDate = x.Record.CompletedDate,
+                        NoOfDays = dayCount,
+                        TotalProduction = total,
+                        Efficiency = efficiency,
                         // What this trainee made today, so the screen can
                         // show the box already filled in rather than
                         // inviting a second entry for the same day.
-                        todayQty = days
+                        TodayQty = days
                             .Where(d => d.EntryDate == today)
                             .Select(d => (int?)d.Qty)
                             .FirstOrDefault(),
+                        InDepartment = inDepartment.ContainsKey(x.Record.EmployeeCode),
+                        WorkDetail = inDepartment.GetValueOrDefault(x.Record.EmployeeCode) ?? string.Empty,
                     };
                 })
-                .OrderBy(r => r.lineName, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(r => r.employeeName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            return Ok(new { success = true, date = today, rows });
+            // Everybody on a training work detail who has no record on
+            // this sheet yet. Added only when the live sheet is being
+            // shown: a finished-stint view is a look back at what was
+            // written down, and the department's people today do not
+            // belong in it.
+            if (!includeCompleted)
+            {
+                var alreadyOn = rows
+                    .Where(r => r.IsActive)
+                    .Select(r => r.EmployeeCode)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var missing = inDepartment.Keys
+                    .Where(code => !alreadyOn.Contains(code))
+                    .ToList();
+
+                if (missing.Count > 0)
+                {
+                    var roster = (await _employees.GetAllAsync())
+                        .GroupBy(e => (e.EmployeeCode ?? string.Empty).Trim(),
+                            StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.First().EmployeeName,
+                            StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var code in missing)
+                    {
+                        rows.Add(new TrainingRow
+                        {
+                            // No id, because there is nothing stored yet.
+                            // The screen reads this as "needs setting up"
+                            // and offers the form rather than a box to
+                            // type today's pieces into.
+                            Id = string.Empty,
+                            EmployeeCode = code,
+                            EmployeeName = roster.GetValueOrDefault(code) ?? string.Empty,
+                            OperationName = string.Empty,
+                            IsActive = true,
+                            InDepartment = true,
+                            WorkDetail = inDepartment[code],
+                        });
+                    }
+                }
+            }
+
+            var ordered = rows
+                // The ones still waiting to be set up first: they are the
+                // only rows on the sheet that need something DONE, and a
+                // prompt sorted into the middle of forty names is a prompt
+                // nobody acts on.
+                .OrderBy(r => r.Id.Length == 0 ? 0 : 1)
+                .ThenBy(r => r.LineName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.EmployeeName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return Ok(new
+            {
+                success = true,
+                date = today,
+                departmentKnown = _departments != null,
+                rows = ordered,
+            });
         }
 
         /// Every day this trainee has worked on this operation, oldest
@@ -390,6 +531,49 @@ namespace FactoryManagementSystem.Controllers
 
             return Ok(new { success = true, date = dayKey, saved = rows.Count });
         }
+    }
+
+    /// One line of the sheet.
+    ///
+    /// A named type rather than an anonymous one because the sheet is
+    /// built from two sources - the training records, and the people on
+    /// a training work detail who have none yet - and both have to come
+    /// back through the same shape for the screen to sort them together.
+    public class TrainingRow
+    {
+        /// Empty for somebody in the training department who has not
+        /// been set up on this sheet yet. The screen reads it as a
+        /// prompt: there is nothing stored to enter a day against.
+        public string Id { get; set; } = string.Empty;
+
+        public string EmployeeCode { get; set; } = string.Empty;
+        public string EmployeeName { get; set; } = string.Empty;
+        public int LineId { get; set; }
+        public string LineName { get; set; } = string.Empty;
+        public int CcId { get; set; }
+        public string CcNo { get; set; } = string.Empty;
+        public string OperationName { get; set; } = string.Empty;
+        public int DailyTarget { get; set; }
+        public string StartDate { get; set; } = string.Empty;
+        public bool IsActive { get; set; }
+        public string? CompletedDate { get; set; }
+        public int NoOfDays { get; set; }
+        public int TotalProduction { get; set; }
+
+        /// Null when no target was set - unknown, not nought.
+        public double? Efficiency { get; set; }
+
+        public int? TodayQty { get; set; }
+
+        /// Whether payroll's department layout has them on a training
+        /// work detail right now. False on a record somebody typed in
+        /// by hand, or on one whose trainee has since been moved out of
+        /// the department - which is worth seeing rather than hiding.
+        public bool InDepartment { get; set; }
+
+        /// The work detail they stand on in that department, when there
+        /// is one.
+        public string WorkDetail { get; set; } = string.Empty;
     }
 
     public class TrainingAssignmentInput

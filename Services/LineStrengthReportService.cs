@@ -778,7 +778,18 @@ public class LineStrengthReportService
         return (null, allocatedCount == 0 ? "Not Started" : "In Progress");
     }
 
-    private static int ExtractLineNumber(string lineNo)
+    /// The number inside a line's name, for putting lines in the order
+    /// the floor counts them.
+    ///
+    /// Sorting the names as text gives Line 1, Line 10, Line 11, Line 2 -
+    /// correct alphabetically and wrong to everybody who works here. The
+    /// name is the only place the number lives; a LineId is a database
+    /// key and does not follow it.
+    ///
+    /// Public because every screen that lists lines needs this same
+    /// answer, and a second copy of the rule is a second chance to get
+    /// it wrong.
+    public static int ExtractLineNumber(string lineNo)
     {
         var match = Regex.Match(lineNo ?? "", @"\d+");
         return match.Success ? int.Parse(match.Value) : int.MaxValue;

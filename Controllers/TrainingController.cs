@@ -314,7 +314,11 @@ namespace FactoryManagementSystem.Controllers
                 // prompt sorted into the middle of forty names is a prompt
                 // nobody acts on.
                 .OrderBy(r => r.Id.Length == 0 ? 0 : 1)
-                .ThenBy(r => r.LineName, StringComparer.OrdinalIgnoreCase)
+                // By the line's number, not its name: sorted as text,
+                // Line 10 and Line 11 come between Line 1 and Line 2,
+                // which is nobody on the floor's idea of a list of
+                // lines.
+                .ThenBy(r => LineStrengthReportService.ExtractLineNumber(r.LineName))
                 .ThenBy(r => r.EmployeeName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 

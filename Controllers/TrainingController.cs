@@ -308,18 +308,27 @@ namespace FactoryManagementSystem.Controllers
                 }
             }
 
+            // One list, in name order, and a row stays where it is when it
+            // is set up.
+            //
+            // Sorting the not-yet-set-up rows to the top read well on
+            // paper - the rows needing something done, first - and was
+            // wrong in the hand. The sheet opens with fifty people the
+            // department says are training. Fill in the line, the
+            // operation and the target against the first of them, press
+            // Set up, and that row stopped being a prompt and went to the
+            // bottom of the fifty, out of sight. What the trainer saw was
+            // the row they had just filled in going blank again: the work
+            // looked like it had not been saved at all.
+            //
+            // What says how many are still waiting is the count in the
+            // toolbar, which is read without moving anything.
             var ordered = rows
-                // The ones still waiting to be set up first: they are the
-                // only rows on the sheet that need something DONE, and a
-                // prompt sorted into the middle of forty names is a prompt
-                // nobody acts on.
-                .OrderBy(r => r.Id.Length == 0 ? 0 : 1)
-                // By the line's number, not its name: sorted as text,
-                // Line 10 and Line 11 come between Line 1 and Line 2,
-                // which is nobody on the floor's idea of a list of
-                // lines.
-                .ThenBy(r => LineStrengthReportService.ExtractLineNumber(r.LineName))
-                .ThenBy(r => r.EmployeeName, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(r => r.EmployeeName, StringComparer.OrdinalIgnoreCase)
+                // Somebody payroll has no name for still has a code, and
+                // two of them must not come out in an order that changes
+                // between one reading and the next.
+                .ThenBy(r => r.EmployeeCode, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             return Ok(new

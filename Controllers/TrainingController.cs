@@ -46,16 +46,45 @@ namespace FactoryManagementSystem.Controllers
 
         private const int CompCode = 17;
 
+        /// Payroll again, for who was in on the day being shown.
+        ///
+        /// A trainee is not on a line's layout, so none of the
+        /// attendance this backend keeps per line says anything about
+        /// them - payroll is the only place their day is recorded. It is
+        /// also the place the OWE sheet counts the factory's attendance
+        /// from, which is what keeps the two from disagreeing.
+        private readonly CompanyAttendanceService _attendance;
+
         public TrainingController(
             FirestoreService firestore,
             IEmployeeRepository employees,
             CompanyApiClient companyApi,
+            CompanyAttendanceService attendance,
             DepartmentLayoutRepository? departments = null)
         {
             _firestore = firestore;
             _employees = employees;
             _companyApi = companyApi;
+            _attendance = attendance;
             _departments = departments;
+        }
+
+        /// Payroll's word for a day, in a word.
+        ///
+        /// The classification is CompanyAttendanceService's, not this
+        /// controller's, so that "present" means the same thing on this
+        /// sheet as it does on the OWE report. A code none of the rules
+        /// cover comes back empty rather than guessed at - the screen
+        /// then says nothing rather than something wrong.
+        private static string StatusWord(string? code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return string.Empty;
+            if (CompanyAttendanceService.IsPresent(code)) return "Present";
+            if (CompanyAttendanceService.IsAbsent(code)) return "Absent";
+            if (CompanyAttendanceService.IsOnLeave(code)) return "Leave";
+            if (string.Equals(code.Trim(), "WO", StringComparison.OrdinalIgnoreCase))
+                return "Week off";
+            return string.Empty;
         }
 
         /// Names by employee code: payroll first, the employee master
@@ -203,6 +232,14 @@ namespace FactoryManagementSystem.Controllers
             var today = DayKey(date);
             var inDepartment = await TrainingDepartmentAsync();
 
+            // One payroll read for the whole sheet, for the day being
+            // shown rather than for today: looking back at a Tuesday has
+            // to say who was in on the Tuesday. Never throws - a vendor
+            // failure leaves every row's attendance empty, and the sheet
+            // says nothing about it rather than failing to open.
+            var attendance = await _attendance.GetCodesForDateAsync(
+                (date ?? DateTime.Now).Date);
+
             var assignmentDocs = (await _firestore.TrainingAssignments.GetSnapshotAsync())
                 .Documents
                 .Select(d => (Id: d.Id, Record: d.ConvertTo<TrainingAssignment>()))
@@ -238,11 +275,16 @@ namespace FactoryManagementSystem.Controllers
                             (double)total / (x.Record.DailyTarget * dayCount) * 100, 1)
                         : null;
 
+                    var payrollCode = attendance.GetValueOrDefault(
+                        (x.Record.EmployeeCode ?? string.Empty).Trim()) ?? string.Empty;
+
                     return new TrainingRow
                     {
                         Id = x.Id,
                         EmployeeCode = x.Record.EmployeeCode,
                         EmployeeName = x.Record.EmployeeName,
+                        AttendanceCode = payrollCode,
+                        AttendanceStatus = StatusWord(payrollCode),
                         LineId = x.Record.LineId,
                         LineName = x.Record.LineName,
                         CcId = x.Record.CcId,
@@ -299,6 +341,13 @@ namespace FactoryManagementSystem.Controllers
                             Id = string.Empty,
                             EmployeeCode = code,
                             EmployeeName = roster.GetValueOrDefault(code) ?? string.Empty,
+                            // Said on a prompt row too. Whether somebody
+                            // is in today is worth knowing before being
+                            // set up, not only after.
+                            AttendanceCode =
+                                attendance.GetValueOrDefault(code) ?? string.Empty,
+                            AttendanceStatus = StatusWord(
+                                attendance.GetValueOrDefault(code)),
                             OperationName = string.Empty,
                             IsActive = true,
                             InDepartment = true,
@@ -651,6 +700,26 @@ namespace FactoryManagementSystem.Controllers
         /// by hand, or on one whose trainee has since been moved out of
         /// the department - which is worth seeing rather than hiding.
         public bool InDepartment { get; set; }
+
+        /// Payroll's own code for this trainee on the day being shown -
+        /// "P", "AB", "LV", "WO" and the rest - or empty where payroll
+        /// has said nothing about them yet.
+        ///
+        /// Read from the same payroll call the OWE sheet counts the
+        /// factory's attendance from, so a trainee marked absent here is
+        /// absent there too. A trainee is NOT on a line layout, so this
+        /// is the only place their attendance can come from.
+        public string AttendanceCode { get; set; } = string.Empty;
+
+        /// [AttendanceCode] in a word, classified by the same rules the
+        /// rest of the backend uses: Present, Absent, Leave, Week off,
+        /// or empty for a code none of those cover and for a day payroll
+        /// has not posted.
+        ///
+        /// Classified here rather than on the screen so that the sheet
+        /// and the OWE report cannot come to disagree about what counts
+        /// as present.
+        public string AttendanceStatus { get; set; } = string.Empty;
 
         /// The work detail they stand on in that department, when there
         /// is one.

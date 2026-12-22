@@ -46,6 +46,17 @@ namespace FactoryManagementSystem.Controllers
 
         private const int CompCode = 17;
 
+        /// The same working day the OWE report measures the factory's
+        /// available minutes by, so a trainee's minutes and a line's
+        /// minutes are the same kind of minute.
+        ///
+        /// Spelled out here because LineSummaryController and
+        /// DashboardController each spell it out too - a third copy of
+        /// one number is a poor thing, and making it shared would mean
+        /// reaching into both of those for a change that is about
+        /// neither.
+        private const double WorkingMinutesPerDay = 480;
+
         /// Payroll again, for who was in on the day being shown.
         ///
         /// A trainee is not on a line's layout, so none of the
@@ -386,6 +397,131 @@ namespace FactoryManagementSystem.Controllers
                 date = today,
                 departmentKnown = _departments != null,
                 rows = ordered,
+            });
+        }
+
+        /// The whole training section in one row, for the day given.
+        ///
+        /// The OWE report prints a line per line and totals the factory
+        /// underneath. Upskilling belongs on that sheet - the people are
+        /// in the building and making garments - but NOT inside the
+        /// factory's own figures: a trainee is not on a line's layout,
+        /// their output is not a line's output, and folding them in
+        /// would move every OWE percentage on the sheet. So this is its
+        /// own row, read from its own endpoint, and nothing here touches
+        /// what the factory rows say.
+        ///
+        /// ── what is counted, and what is deliberately not ──────────────
+        ///
+        /// Minutes are available the same way the factory's are: present
+        /// people times a working day. Present means payroll's own
+        /// present, read from the same call the OWE sheet counts the
+        /// factory by.
+        ///
+        /// There are NO earned minutes and NO OWE percentage. Earning
+        /// minutes needs a SAM for the work done, and nothing on a
+        /// training record carries one - not the assignment, not the
+        /// layout's operation. The CC's SAM is the whole garment's and a
+        /// trainee does one operation of it, so using that would not be
+        /// an approximation, it would be several times the truth. A
+        /// column left empty says "not measured here"; a column filled
+        /// with the wrong arithmetic says something false in the same
+        /// shape as every real figure beside it.
+        ///
+        /// What IS measured is the trainer's own question: pieces made
+        /// against pieces asked for. Only present trainees' targets are
+        /// counted, for the same reason only present people's minutes
+        /// are - a target belonging to somebody who did not come in is
+        /// not a target the day missed.
+        ///
+        /// ── a range, counted a day at a time ──────────────────────────
+        ///
+        /// The OWE sheet is a period, not a date: a week or a month to
+        /// date as often as today. So [present] here is person-days, the
+        /// same quantity the factory's own TotalPresent is over a range,
+        /// and the minutes beside it are worked out from it the same way.
+        /// Printing one day's pieces against a month of line figures was
+        /// the alternative, and it would have read as the training
+        /// section having had a very quiet month.
+        ///
+        /// Walked a day at a time rather than summed whole, because
+        /// present has to be asked per day: somebody in on Monday and
+        /// away on Tuesday owes the sheet one day's target, not two and
+        /// not none. Each day's payroll read is cached, and the sheet
+        /// beside this one already reads attendance per day.
+        ///
+        /// GET: api/training/summary?fromDate=2026-12-01&toDate=2026-12-22
+        [HttpGet("summary")]
+        public async Task<IActionResult> Summary(
+            [FromQuery] DateTime? date = null,
+            [FromQuery] DateTime? fromDate = null,
+            [FromQuery] DateTime? toDate = null)
+        {
+            var from = (fromDate ?? date ?? DateTime.Now).Date;
+            var to = (toDate ?? date ?? DateTime.Now).Date;
+            if (to < from) (from, to) = (to, from);
+
+            var assignments = (await _firestore.TrainingAssignments.GetSnapshotAsync())
+                .Documents
+                .Select(d => (Id: d.Id, Record: d.ConvertTo<TrainingAssignment>()))
+                .Where(x => x.Record.IsActive)
+                .ToList();
+
+            // One read of the whole collection, then grouped by day -
+            // rather than a query per day of the period.
+            var qtyByDay = (await _firestore.TrainingDailyOutputs.GetSnapshotAsync())
+                .Documents
+                .Select(d => d.ConvertTo<TrainingDailyOutput>())
+                .GroupBy(o => o.EntryDate)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.GroupBy(o => o.AssignmentId)
+                        .ToDictionary(a => a.Key, a => a.Sum(o => o.Qty)));
+
+            var present = 0;
+            var absent = 0;
+            var target = 0;
+            var production = 0;
+
+            for (var day = from; day <= to; day = day.AddDays(1))
+            {
+                var attendance = await _attendance.GetCodesForDateAsync(day);
+                var dayKey = day.ToString("yyyy-MM-dd");
+                var madeToday = qtyByDay.GetValueOrDefault(dayKey);
+
+                foreach (var (id, record) in assignments)
+                {
+                    var code = attendance.GetValueOrDefault(
+                        (record.EmployeeCode ?? string.Empty).Trim());
+
+                    if (CompanyAttendanceService.IsAbsent(code)) absent++;
+                    if (!CompanyAttendanceService.IsPresent(code)) continue;
+
+                    present++;
+                    target += record.DailyTarget > 0 ? record.DailyTarget : 0;
+                    production += madeToday?.GetValueOrDefault(id) ?? 0;
+                }
+            }
+
+            return Ok(new
+            {
+                success = true,
+                fromDate = from.ToString("yyyy-MM-dd"),
+                toDate = to.ToString("yyyy-MM-dd"),
+                // How many people are in training at all - a headcount,
+                // not a person-day figure like the two below it.
+                trainees = assignments.Count,
+                present,
+                absent,
+                availableMinutes = present * WorkingMinutesPerDay,
+                target,
+                production,
+                // Unanswerable rather than nought where nobody present
+                // had a target set - the same rule the sheet itself
+                // follows, and for the same reason.
+                efficiency = target > 0
+                    ? Math.Round((double)production / target * 100, 1)
+                    : (double?)null,
             });
         }
 

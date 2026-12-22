@@ -7,6 +7,7 @@ using FactoryManagementSystem.Entities;
 using FactoryManagementSystem.Services;
 using Google.Cloud.Firestore;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace FactoryManagementSystem.Controllers
 {
@@ -94,6 +95,7 @@ namespace FactoryManagementSystem.Controllers
             IAttendanceRepository attendance,
             ICcRepository ccs,
             ILogger<LineSummaryController> logger,
+            IMemoryCache answers,
             Services.Attendance.PayrollSnapshotRepository? payrollSnapshots = null)
         {
             _layouts = layouts;
@@ -102,8 +104,39 @@ namespace FactoryManagementSystem.Controllers
             _firestore = firestore;
             _companyApiClient = companyApiClient;
             _logger = logger;
+            _answers = answers;
             _payrollSnapshots = payrollSnapshots;
         }
+
+        /// Finished answers from the two whole-floor endpoints, kept for a
+        /// moment so that asking the same question twice reads the
+        /// database once.
+        ///
+        /// Every other cache in this request lives on the controller, and
+        /// controllers are built per request - so two people opening the
+        /// OWE report on the same morning each read the month from
+        /// scratch, and so does the same person pressing Refresh, leaving
+        /// the page and coming back, or switching the trend page between
+        /// its charts and its date sheet.
+        ///
+        /// These two endpoints are the expensive ones: [Factory] reads
+        /// every allocated line's attendance for the period, and
+        /// [DailySeries] does it for every day of a month. Nothing else
+        /// here is worth keeping.
+        ///
+        /// The answer does not depend on who asked - no endpoint in this
+        /// controller reads the caller - so one reading serves everybody.
+        private readonly IMemoryCache _answers;
+
+        /// Short on purpose. The pages that call these refresh themselves
+        /// every ten minutes, so a minute and a half is invisible to
+        /// somebody watching a figure, and long enough to cover the burst
+        /// when a shift starts and the floor opens the same report.
+        ///
+        /// It is a window, not a schedule: a reading taken at the start of
+        /// it is at most ninety seconds old when the window closes, which
+        /// is well inside how often payroll posts.
+        private static readonly TimeSpan AnswerTtl = TimeSpan.FromSeconds(90);
 
         [HttpGet]
         public async Task<IActionResult> Get(
@@ -1631,6 +1664,16 @@ namespace FactoryManagementSystem.Controllers
                 var to = (toDate ?? date ?? DateTime.Now).Date;
                 if (to < from) (from, to) = (to, from);
 
+                // Keyed on the period AFTER it has been worked out, so the
+                // several ways of asking for one day - date on its own, or
+                // fromDate and toDate the same - are one question and not
+                // three separate readings of it.
+                var key = $"factory:{from:yyyy-MM-dd}:{to:yyyy-MM-dd}";
+                if (_answers.TryGetValue(key, out object? ready) && ready != null)
+                {
+                    return Ok(ready);
+                }
+
                 var days = new List<DateTime>();
                 for (var d = from; d <= to; d = d.AddDays(1)) days.Add(d);
 
@@ -1712,15 +1755,21 @@ namespace FactoryManagementSystem.Controllers
                     .OrderBy(l => l.LineId)
                     .ToList();
 
-                return Ok(new
+                var answer = new
                 {
                     fromDate = from,
                     toDate = to,
                     dayCount = days.Count,
                     lineCount = lines.Count,
-                    lines = lines.Select(Project),
+                    // Finished, not a recipe: what goes in the cache is
+                    // projected once here rather than again on every
+                    // reader that the cache serves.
+                    lines = lines.Select(Project).ToList(),
                     overall = BuildOverall(lines),
-                });
+                };
+
+                _answers.Set(key, answer, AnswerTtl);
+                return Ok(answer);
             }
             catch (Exception ex)
             {
@@ -2107,6 +2156,14 @@ namespace FactoryManagementSystem.Controllers
                 var to = (toDate ?? DateTime.Now).Date;
                 if (to < from) (from, to) = (to, from);
 
+                // Keyed on the period AFTER it has been worked out, so two
+                // ways of naming the same month are one question.
+                var key = $"daily-series:{from:yyyy-MM-dd}:{to:yyyy-MM-dd}";
+                if (_answers.TryGetValue(key, out object? ready) && ready != null)
+                {
+                    return Ok(ready);
+                }
+
                 var days = new List<DateTime>();
                 for (var d = from; d <= to; d = d.AddDays(1)) days.Add(d);
 
@@ -2236,14 +2293,17 @@ namespace FactoryManagementSystem.Controllers
                     });
                 }
 
-                return Ok(new
+                var answer = new
                 {
                     fromDate = from,
                     toDate = to,
                     dayCount = days.Count,
                     lineCount = withLines.Count,
                     days = series,
-                });
+                };
+
+                _answers.Set(key, answer, AnswerTtl);
+                return Ok(answer);
             }
             catch (Exception ex)
             {

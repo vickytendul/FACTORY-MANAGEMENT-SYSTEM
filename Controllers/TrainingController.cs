@@ -80,6 +80,44 @@ namespace FactoryManagementSystem.Controllers
             _departments = departments;
         }
 
+        /// The codes payroll calls tailors, by the factory's own rule.
+        ///
+        /// SummaryService.CategoryFor and not a test written here: that
+        /// is the rule every other headcount on the OWE sheet is split
+        /// by, and a second copy would let this row disagree with the
+        /// rows above it about who is a tailor while both looked right.
+        ///
+        /// A trainee sits in TRAINING AND DEVELOPMENT, so it is their
+        /// DESIGNATION that answers this, not their department - which
+        /// is exactly the case CategoryFor's second test is there for.
+        ///
+        /// Empty on a vendor failure, so the split reads as nobody
+        /// rather than taking the sheet down.
+        private async Task<HashSet<string>> TailorCodesAsync()
+        {
+            var tailors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var today = DateTime.Now.Date;
+                foreach (var employee in
+                    await _companyApi.FetchEmployeesAsync(CompCode, today, today))
+                {
+                    var code = (employee.Tno ?? string.Empty).Trim();
+                    if (code.Length == 0) continue;
+                    if (SummaryService.CategoryFor(
+                            employee.DeptName, employee.DesignationName) == "Tailor")
+                    {
+                        tailors.Add(code);
+                    }
+                }
+            }
+            catch
+            {
+                // See above - the row still prints, the split reads nil.
+            }
+            return tailors;
+        }
+
         /// Payroll's word for a day, in a word.
         ///
         /// The classification is CompanyAttendanceService's, not this
@@ -478,7 +516,13 @@ namespace FactoryManagementSystem.Controllers
                     g => g.GroupBy(o => o.AssignmentId)
                         .ToDictionary(a => a.Key, a => a.Sum(o => o.Qty)));
 
+            // Who among them payroll calls a tailor, by the factory's own
+            // rule rather than a second one written here - a trainee is
+            // split off the same way every other head on the sheet is.
+            var isTailor = await TailorCodesAsync();
+
             var present = 0;
+            var tailors = 0;
             var absent = 0;
             var target = 0;
             var production = 0;
@@ -491,17 +535,35 @@ namespace FactoryManagementSystem.Controllers
 
                 foreach (var (id, record) in assignments)
                 {
-                    var code = attendance.GetValueOrDefault(
-                        (record.EmployeeCode ?? string.Empty).Trim());
+                    var employee = (record.EmployeeCode ?? string.Empty).Trim();
+                    var code = attendance.GetValueOrDefault(employee);
 
                     if (CompanyAttendanceService.IsAbsent(code)) absent++;
                     if (!CompanyAttendanceService.IsPresent(code)) continue;
 
                     present++;
+                    if (isTailor.Contains(employee)) tailors++;
                     target += record.DailyTarget > 0 ? record.DailyTarget : 0;
                     production += madeToday?.GetValueOrDefault(id) ?? 0;
                 }
             }
+
+            // ── earned minutes, from the target and NOT from a SAM ────────
+            //
+            // There is no SAM for what a trainee does. Not on the
+            // assignment, not on the layout's operation, nowhere - the
+            // CC's SAM is the whole garment's and a trainee does one
+            // operation of it. So the minutes here are earned against
+            // the trainee's OWN plan: a day's target is a day's minutes,
+            // and the pieces that came off earn their share of it.
+            //
+            // That makes this percentage "how much of what we asked for
+            // did we get", which is the trainer's question and is NOT
+            // the factory's OWE above it. The two are never added
+            // together, and TOTAL SUMMARY does not include this row.
+            var earnedMinutes = target > 0
+                ? Math.Round((double)production / target * present * WorkingMinutesPerDay, 0)
+                : (double?)null;
 
             return Ok(new
             {
@@ -512,8 +574,11 @@ namespace FactoryManagementSystem.Controllers
                 // not a person-day figure like the two below it.
                 trainees = assignments.Count,
                 present,
+                tailors,
+                others = present - tailors,
                 absent,
                 availableMinutes = present * WorkingMinutesPerDay,
+                earnedMinutes,
                 target,
                 production,
                 // Unanswerable rather than nought where nobody present

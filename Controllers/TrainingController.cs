@@ -305,6 +305,13 @@ namespace FactoryManagementSystem.Controllers
                 .GroupBy(o => o.AssignmentId)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
+            // Read once for the whole sheet, and used for the stored
+            // rows as well as the prompts: a record created while
+            // payroll was not answering has no name of its own, and
+            // this is what puts one on it as soon as payroll answers
+            // again. See Add for how a record comes to be nameless.
+            var roster = await NamesAsync();
+
             var rows = assignmentDocs
                 .Select(x =>
                 {
@@ -331,7 +338,13 @@ namespace FactoryManagementSystem.Controllers
                     {
                         Id = x.Id,
                         EmployeeCode = x.Record.EmployeeCode,
-                        EmployeeName = x.Record.EmployeeName,
+                        // The stored name, or the roster's where there
+                        // is none stored - see the roster read above.
+                        EmployeeName = string.IsNullOrWhiteSpace(x.Record.EmployeeName)
+                            ? roster.GetValueOrDefault(
+                                  (x.Record.EmployeeCode ?? string.Empty).Trim())
+                              ?? string.Empty
+                            : x.Record.EmployeeName,
                         AttendanceCode = payrollCode,
                         AttendanceStatus = StatusWord(payrollCode),
                         LineId = x.Record.LineId,
@@ -377,8 +390,6 @@ namespace FactoryManagementSystem.Controllers
 
                 if (missing.Count > 0)
                 {
-                    var roster = await NamesAsync();
-
                     foreach (var code in missing)
                     {
                         rows.Add(new TrainingRow
@@ -665,14 +676,44 @@ namespace FactoryManagementSystem.Controllers
             // usually too new to be in the master - refusing them here
             // would refuse exactly the people this sheet is for.
             var names = await NamesAsync();
-            if (!names.TryGetValue(code, out var employeeName)
-                || string.IsNullOrWhiteSpace(employeeName))
+            names.TryGetValue(code, out var employeeName);
+
+            if (string.IsNullOrWhiteSpace(employeeName))
             {
-                return BadRequest(new
+                // Not being able to NAME somebody is not proof they do
+                // not exist.
+                //
+                // The roster is read live from payroll and held for a
+                // minute. The sheet that offered this row read it on
+                // the way in and had a name; by the time the trainer
+                // had picked a line, an operation and a target and
+                // pressed the button, that minute was up, and a vendor
+                // that did not answer the second time is swallowed on
+                // purpose a few lines up - so this saw an empty roster
+                // and called a real person a stranger. The sheet had
+                // just printed their name two columns to the left.
+                //
+                // The department layout is the other witness, and it
+                // did not come from payroll: if it has them allocated
+                // to TRAINING AND DEVELOPMENT then somebody put them
+                // there, which is exactly why this row was offered.
+                // Take that as proof of the person, and let the name
+                // follow - Get fills it from the roster on the next
+                // read that payroll does answer.
+                var department = await TrainingDepartmentAsync();
+                if (!department.ContainsKey(code))
                 {
-                    success = false,
-                    message = $"{code} is on neither payroll nor the employee master.",
-                });
+                    return BadRequest(new
+                    {
+                        success = false,
+                        message =
+                            $"{code} is on neither payroll nor the employee "
+                            + "master, and the training department has nobody "
+                            + "by that code either.",
+                    });
+                }
+
+                employeeName = string.Empty;
             }
 
             var alreadyOn = (await _firestore.TrainingAssignments

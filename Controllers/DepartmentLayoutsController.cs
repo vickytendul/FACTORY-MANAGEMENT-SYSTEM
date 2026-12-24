@@ -29,16 +29,45 @@ namespace FactoryManagementSystem.Controllers
         private readonly DepartmentLayoutRepository _departments;
         private readonly ILayoutRepository _layouts;
 
+        /// Who came in today, from payroll.
+        ///
+        /// Nobody on a department layout is on a line's layout, so none
+        /// of the attendance kept per line says anything about them.
+        /// Payroll is where their day is recorded - and it is the same
+        /// call the OWE report counts the factory by, so this screen
+        /// and that sheet cannot come to disagree about who is in.
+        private readonly CompanyAttendanceService _attendance;
+
         private const int CompCode = 17;
 
         public DepartmentLayoutsController(
             CompanyApiClient companyApiClient,
             DepartmentLayoutRepository departments,
-            ILayoutRepository layouts)
+            ILayoutRepository layouts,
+            CompanyAttendanceService attendance)
         {
             _companyApiClient = companyApiClient;
             _departments = departments;
             _layouts = layouts;
+            _attendance = attendance;
+        }
+
+        /// Payroll's word for a day, in a word: Present, Absent, Leave,
+        /// Week off, or empty for a code none of the rules cover and for
+        /// a day payroll has not posted.
+        ///
+        /// Classified by CompanyAttendanceService's own rules rather
+        /// than a copy written here, so "present" means on this screen
+        /// what it means everywhere else.
+        private static string StatusWord(string? code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return string.Empty;
+            if (CompanyAttendanceService.IsPresent(code)) return "Present";
+            if (CompanyAttendanceService.IsAbsent(code)) return "Absent";
+            if (CompanyAttendanceService.IsOnLeave(code)) return "Leave";
+            if (string.Equals(code.Trim(), "WO", StringComparison.OrdinalIgnoreCase))
+                return "Week off";
+            return string.Empty;
         }
 
         /// The departments to choose from, as payroll spells them, with how
@@ -156,11 +185,20 @@ namespace FactoryManagementSystem.Controllers
                 var roster = (await FetchRosterAsync())
                     .ToDictionary(e => (e.Tno ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
 
+                // One payroll read for the whole layout, cached, and it
+                // never throws - a vendor failure leaves every row's
+                // attendance empty and the screen still opens.
+                var attendance = await _attendance.GetCodesForDateAsync(DateTime.Now.Date);
+
                 var rows = details.Select(d =>
                 {
                     allocations.TryGetValue(d.Id, out var allocation);
                     var code = allocation?.EmployeeCode ?? string.Empty;
                     roster.TryGetValue(code, out var employee);
+
+                    var payrollCode = code.Length == 0
+                        ? string.Empty
+                        : attendance.GetValueOrDefault(code) ?? string.Empty;
 
                     return new
                     {
@@ -174,6 +212,12 @@ namespace FactoryManagementSystem.Controllers
                         employeeName = (employee?.Name ?? string.Empty).Trim(),
                         payrollDepartment = (employee?.DeptName ?? string.Empty).Trim(),
                         payrollDesignation = (employee?.DesignationName ?? string.Empty).Trim(),
+                        // Payroll's own code, and that code in a word.
+                        // Empty on an unallocated slot and on a day
+                        // payroll has not posted - which the screen
+                        // shows as nothing rather than as absent.
+                        attendanceCode = payrollCode,
+                        attendanceStatus = StatusWord(payrollCode),
                         onRoster = employee is not null,
                         allocatedOn = allocation?.AllocatedOn,
                         allocatedBy = allocation?.AllocatedBy ?? string.Empty,

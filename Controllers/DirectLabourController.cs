@@ -45,16 +45,54 @@ namespace FactoryManagementSystem.Controllers
             "SAMPLING",
         };
 
+        /// Departments that keep the factory running rather than the
+        /// lines: overhead, not line support.
+        ///
+        /// Direct and indirect is a distinction the factory draws, not
+        /// one the figures draw for themselves - a storeman hands
+        /// trims to a line and a security guard does not, and nothing
+        /// in payroll says which is which. So it is written down, and
+        /// written down where it can be changed without a deploy:
+        /// Direct__Indirect in the environment, departments separated
+        /// by commas, replaces this list outright.
+        ///
+        /// Anything not named here is direct. That way round on
+        /// purpose: a department nobody has classified yet turns up in
+        /// the block beside the lines, where somebody will see it and
+        /// say where it belongs.
+        private static readonly string[] DefaultIndirect =
+        {
+            "HR", "HUMANRESOURCES", "ADMIN", "ADMINISTRATION",
+            "ACCOUNTS", "FINANCE", "PURCHASE", "IT", "EDP",
+            "SECURITY", "CANTEEN", "HOUSEKEEPING", "CIVIL",
+            "MAINTENANCE", "ELECTRICAL", "TRANSPORT", "TRANSPORTS",
+            "IE", "IED", "INDUSTRIALENGINEERING",
+        };
+
+        private readonly HashSet<string> _indirect;
+
         public DirectLabourController(
             CompanyApiClient companyApi,
             CompanyAttendanceService attendance,
             FirestoreService firestore,
+            IConfiguration configuration,
             DepartmentLayoutRepository? departments = null)
         {
             _companyApi = companyApi;
             _attendance = attendance;
             _firestore = firestore;
             _departments = departments;
+
+            var configured = (configuration["Direct:Indirect"] ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries
+                    | StringSplitOptions.TrimEntries)
+                .Select(Key)
+                .Where(name => name.Length > 0)
+                .ToArray();
+
+            _indirect = new HashSet<string>(
+                configured.Length > 0 ? configured : DefaultIndirect,
+                StringComparer.OrdinalIgnoreCase);
         }
 
         private static string Key(string? name)
@@ -123,7 +161,6 @@ namespace FactoryManagementSystem.Controllers
                     success = false,
                     message = "The line layout could not be read, so direct "
                         + "labour cannot be told apart from the lines.",
-                    rows = Array.Empty<object>(),
                 });
             }
 
@@ -193,23 +230,36 @@ namespace FactoryManagementSystem.Controllers
                 }
             }
 
-            var rows = present.Values
-                .OrderByDescending(r => r.Total)
-                .ThenBy(r => r.Label, StringComparer.OrdinalIgnoreCase)
-                .Select(r => new
-                {
-                    department = r.Label,
-                    // Person-days over a range, people over one day -
-                    // the same thing the factory row's manpower is, and
-                    // divided by the same working minutes.
-                    present = r.Total,
-                    tailors = r.Tailors,
-                    others = r.Total - r.Tailors,
-                    availableMinutes = (double)r.Total * WorkingMinutesPerDay,
-                })
-                .ToList();
+            object Block(bool indirect)
+            {
+                var rows = present.Values
+                    .Where(r => _indirect.Contains(Key(r.Label)) == indirect)
+                    .OrderByDescending(r => r.Total)
+                    .ThenBy(r => r.Label, StringComparer.OrdinalIgnoreCase)
+                    .Select(r => new
+                    {
+                        department = r.Label,
+                        // Person-days over a range, people over one day
+                        // - the same thing the factory row's manpower
+                        // is, and divided by the same working minutes.
+                        present = r.Total,
+                        tailors = r.Tailors,
+                        others = r.Total - r.Tailors,
+                        availableMinutes = (double)r.Total * WorkingMinutesPerDay,
+                    })
+                    .ToList();
 
-            var total = rows.Sum(r => r.present);
+                var total = rows.Sum(r => r.present);
+
+                return new
+                {
+                    present = total,
+                    tailors = rows.Sum(r => r.tailors),
+                    others = rows.Sum(r => r.others),
+                    availableMinutes = (double)total * WorkingMinutesPerDay,
+                    rows,
+                };
+            }
 
             return Ok(new
             {
@@ -217,13 +267,15 @@ namespace FactoryManagementSystem.Controllers
                 fromDate = from.ToString("yyyy-MM-dd"),
                 toDate = to.ToString("yyyy-MM-dd"),
                 days,
-                // How many different people, as against person-days.
+                // How many different people, as against person-days,
+                // across both blocks.
                 headcount = people.Count,
-                present = total,
-                tailors = rows.Sum(r => r.tailors),
-                others = rows.Sum(r => r.others),
-                availableMinutes = (double)total * WorkingMinutesPerDay,
-                rows,
+                // Two blocks, because a storeman handing trims to a
+                // line and a security guard on the gate are both off
+                // the lines and are not the same answer to "what is
+                // this factory spending its minutes on".
+                direct = Block(false),
+                indirect = Block(true),
             });
         }
     }

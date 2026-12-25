@@ -20,13 +20,17 @@ namespace FactoryManagementSystem.Controllers
     /// total rather than inside it. What the floor reads today it goes
     /// on reading.
     ///
-    /// The sheet calls this block INDIRECT, in the trade's own sense:
-    /// the operators on the lines are the direct labour, and everybody
-    /// whose day is not spent making a piece is indirect. One block,
-    /// not two. Splitting it into the work a line needs done for it
-    /// and the work that keeps the factory open was tried and taken
-    /// out: it drew a line the floor does not draw, and it invited
-    /// reading one half as the real figure and losing the other.
+    /// The sheet calls this block DIRECT, which is this factory's own
+    /// word for it and so the one it is labelled with. It was called
+    /// INDIRECT for a day, on the reading that the operators are the
+    /// direct labour and everybody else is not; the floor says
+    /// otherwise, and the floor names its own people.
+    ///
+    /// One block, not two. Splitting it into the work a line needs
+    /// done for it and the work that keeps the factory open was also
+    /// tried and taken out: it drew a line the floor does not draw,
+    /// and it invited reading one half as the real figure and losing
+    /// the other.
     [ApiController]
     [Route("api/direct")]
     public class DirectLabourController : ControllerBase
@@ -95,7 +99,8 @@ namespace FactoryManagementSystem.Controllers
             return text.Length == 0 ? "(NO DEPARTMENT)" : text.ToUpperInvariant();
         }
 
-        /// Indirect labour over a range, by department.
+        /// The direct block over a range, by department: everybody who came
+        /// in and did not stand on a sewing line.
         ///
         /// Counted from the department layouts: everybody allocated to
         /// a department that is not a sewing line, who came in. Not by
@@ -148,8 +153,8 @@ namespace FactoryManagementSystem.Controllers
                 return Ok(new
                 {
                     success = false,
-                    message = "The line layout could not be read, so indirect "
-                        + "labour cannot be told apart from the lines.",
+                    message = "The line layout could not be read, so "
+                        + "the direct block cannot be told apart from the lines.",
                 });
             }
 
@@ -171,7 +176,7 @@ namespace FactoryManagementSystem.Controllers
                 {
                     success = false,
                     message = "The department layouts are not available, so "
-                        + "indirect labour cannot be counted.",
+                        + "the direct block cannot be counted.",
                 });
             }
 
@@ -186,7 +191,7 @@ namespace FactoryManagementSystem.Controllers
                 {
                     success = false,
                     message = "The department layouts could not be read, so "
-                        + "indirect labour cannot be counted.",
+                        + "the direct block cannot be counted.",
                 });
             }
 

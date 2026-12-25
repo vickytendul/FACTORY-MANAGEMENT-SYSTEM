@@ -1,3 +1,4 @@
+using FactoryManagementSystem.Entities;
 using FactoryManagementSystem.Services;
 using FactoryManagementSystem.Services.Departments;
 using Microsoft.AspNetCore.Authorization;
@@ -7,12 +8,12 @@ namespace FactoryManagementSystem.Controllers
 {
     /// Everybody who came in and did not stand on a sewing line.
     ///
-    /// Cutting, the fabric and trims stores, the FG warehouse, and
-    /// whatever else payroll files people under. They are in the
-    /// factory and their day costs the same four hundred and eighty
-    /// minutes as anybody else's, but they make no pieces, so no line's
-    /// OWE has ever had anything to say about them. The sheet simply
-    /// did not mention them.
+    /// Cutting, the stores, quality, packing, HR, the gate, the
+    /// canteen - whatever departments the factory lays out. They are
+    /// in the factory and their day costs the same four hundred and
+    /// eighty minutes as anybody else's, but they make no pieces, so
+    /// no line's OWE has ever had anything to say about them. The
+    /// sheet simply did not mention them.
     ///
     /// This counts them. It does NOT change OWE: the figures come back
     /// as their own block and the report prints them under the factory
@@ -79,16 +80,16 @@ namespace FactoryManagementSystem.Controllers
 
         /// Indirect labour over a range, by department.
         ///
-        /// Counted by subtraction rather than from a list of department
-        /// names. A list is the one way to get this wrong twice over -
-        /// a department left off it loses its people silently, and a
-        /// department named that also appears on a line counts the same
-        /// person in two places. So: everybody payroll has present,
-        /// less everybody standing on a sewing line, less the two
-        /// departments the sheet counts elsewhere. Whatever is left is
-        /// indirect, grouped under the department payroll files it
-        /// under, and a department nobody has thought of yet appears on
-        /// its own rather than quietly not appearing.
+        /// Counted from the department layouts: everybody allocated to
+        /// a department that is not a sewing line, who came in. Not by
+        /// subtracting the lines from payroll, which was tried first
+        /// and was wrong by three hundred and forty-eight people - see
+        /// the roster comment below for why.
+        ///
+        /// A department with nobody in its layout does not appear.
+        /// That is the right way round here: the layout is the
+        /// factory's own list, and somebody missing from it is a
+        /// question for the layout, not a figure to invent.
         [Authorize]
         [HttpGet("summary")]
         public async Task<IActionResult> Summary(
@@ -135,33 +136,54 @@ namespace FactoryManagementSystem.Controllers
                 });
             }
 
-            // The department layouts for the two that are counted
-            // elsewhere. Read as well as the payroll department,
-            // because a trainee is usually still filed under whatever
-            // payroll had them as - that gap is the whole reason the
-            // department is laid out at all.
-            var countedElsewhere = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (_departments != null)
+            // Who is laid out in which department, by employee code.
+            //
+            // This, and not payroll, is the roster. Payroll's company
+            // code reaches past this unit - it had eight hundred and
+            // ninety-two people present on a day the factory's own
+            // strength summary counted five hundred and forty-four -
+            // so subtracting the lines from payroll left three hundred
+            // and forty-eight people over, filed under department
+            // names like TAILOR that this factory does not have. The
+            // department layout is the factory's own list of who works
+            // where, kept by the people who allocate them, and it is
+            // the list the strength summary already reads.
+            if (_departments == null)
             {
-                try
+                return Ok(new
                 {
-                    foreach (var department in
-                        await _departments.GetDepartmentsWithLayoutsAsync())
-                    {
-                        if (!SkipDepartments.Contains(Key(department))) continue;
-                        foreach (var allocation in
-                            await _departments.GetActiveAllocationsAsync(department))
-                        {
-                            var code = (allocation.EmployeeCode ?? string.Empty).Trim();
-                            if (code.Length > 0) countedElsewhere.Add(code);
-                        }
-                    }
-                }
-                catch
+                    success = false,
+                    message = "The department layouts are not available, so "
+                        + "indirect labour cannot be counted.",
+                });
+            }
+
+            Dictionary<string, (string Department, string WorkDetail)> placements;
+            try
+            {
+                placements = await _departments.GetPlacementsByCodeAsync();
+            }
+            catch
+            {
+                return Ok(new
                 {
-                    // Leaves trainees counted as direct for this read
-                    // rather than taking the block down.
-                }
+                    success = false,
+                    message = "The department layouts could not be read, so "
+                        + "indirect labour cannot be counted.",
+                });
+            }
+
+            // Payroll still answers one question: what somebody is,
+            // not where. The tailor split runs off the designation,
+            // through the same rule the line rows use, so a tailor in
+            // cutting is a tailor by the same test either side of the
+            // sheet.
+            var byCode = new Dictionary<string, CompanyApiEmployee>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var employee in roster)
+            {
+                var code = (employee.Tno ?? string.Empty).Trim();
+                if (code.Length > 0) byCode[code] = employee;
             }
 
             // Per department: person-days, and the same tailor split
@@ -177,20 +199,27 @@ namespace FactoryManagementSystem.Controllers
                 if (codes.Count == 0) continue;
                 days++;
 
-                foreach (var employee in roster)
+                foreach (var (code, placement) in placements)
                 {
-                    var code = (employee.Tno ?? string.Empty).Trim();
-                    if (code.Length == 0) continue;
+                    // Training and sampling print in the UPSKILLING row
+                    // above. Counting them here as well would put the
+                    // same person on the sheet twice.
+                    if (SkipDepartments.Contains(Key(placement.Department))) continue;
+
+                    // Nobody should be on a line and in a department
+                    // layout at once, and the strength summary's own
+                    // balance of nought says nobody is. Checked anyway:
+                    // if it ever happens, the line is the answer that
+                    // feeds OWE, so the line wins.
                     if (onLine.Contains(code)) continue;
-                    if (countedElsewhere.Contains(code)) continue;
-                    if (SkipDepartments.Contains(Key(employee.DeptName))) continue;
 
                     if (!codes.TryGetValue(code, out var payrollCode)) continue;
                     if (!CompanyAttendanceService.IsPresent(payrollCode)) continue;
 
-                    var label = Label(employee.DeptName);
+                    var label = Label(placement.Department);
+                    byCode.TryGetValue(code, out var employee);
                     var isTailor = SummaryService.CategoryFor(
-                        employee.DeptName, employee.DesignationName) == "Tailor";
+                        employee?.DeptName, employee?.DesignationName) == "Tailor";
 
                     present.TryGetValue(label, out var row);
                     present[label] = (

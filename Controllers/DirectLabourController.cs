@@ -39,20 +39,17 @@ namespace FactoryManagementSystem.Controllers
         private const int CompCode = 17;
         private const int WorkingMinutesPerDay = 480;
 
-        /// Departments whose people are deliberately left out of this count.
-        ///
-        /// Both are already counted somewhere else on the sheet -
-        /// trainees in the UPSKILLING row, and for the same stated
-        /// reason: they are learning rather than producing, and a
-        /// learner's minutes in with the floor's would say the factory
-        /// was slower than it was. Compared with punctuation and case
-        /// removed, because payroll spells a department however the
-        /// person typing it spelled it that day.
-        private static readonly string[] SkipDepartments =
-        {
-            "TRAININGANDDEVELOPMENT",
-            "SAMPLING",
-        };
+        // Training and sampling used to be left out of this count,
+        // because trainees also print in the UPSKILLING row above and
+        // one person should not appear on a sheet twice. They are back
+        // in. The block's job changed: it is no longer only a list of
+        // who is off the lines, it is one side of a sum that has to
+        // come to the factory's own headcount. Leave four trainees out
+        // and the sum is short by four, which reads as a fault in the
+        // figures rather than as a rule nobody can see.
+        //
+        // So UPSKILLING is now a view of some of the people counted
+        // here, not a block beside them, and it says so.
 
         public DirectLabourController(
             CompanyApiClient companyApi,
@@ -64,12 +61,6 @@ namespace FactoryManagementSystem.Controllers
             _attendance = attendance;
             _firestore = firestore;
             _departments = departments;
-        }
-
-        private static string Key(string? name)
-        {
-            var text = (name ?? string.Empty).Trim().ToUpperInvariant();
-            return new string(text.Where(char.IsLetterOrDigit).ToArray());
         }
 
         private static string Label(string? name)
@@ -193,24 +184,37 @@ namespace FactoryManagementSystem.Controllers
             var people = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var days = 0;
 
+            // Everybody on a line who came in, counted here too.
+            //
+            // Not because the sheet needs the figure - it has its own,
+            // out of the OWE rows - but so the two can be added up and
+            // checked against the factory. Two numbers that are meant
+            // to account for everybody, and no line that says so, is
+            // how three hundred and forty-eight people went missing
+            // without anybody noticing for two days.
+            var onLinePresent = 0;
+
             for (var day = from; day <= to; day = day.AddDays(1))
             {
                 var codes = await _attendance.GetCodesForDateAsync(day);
                 if (codes.Count == 0) continue;
                 days++;
 
+                foreach (var code in onLine)
+                {
+                    if (!codes.TryGetValue(code, out var lineCode)) continue;
+                    if (CompanyAttendanceService.IsPresent(lineCode)) onLinePresent++;
+                }
+
                 foreach (var (code, placement) in placements)
                 {
-                    // Training and sampling print in the UPSKILLING row
-                    // above. Counting them here as well would put the
-                    // same person on the sheet twice.
-                    if (SkipDepartments.Contains(Key(placement.Department))) continue;
-
                     // Nobody should be on a line and in a department
                     // layout at once, and the strength summary's own
                     // balance of nought says nobody is. Checked anyway:
                     // if it ever happens, the line is the answer that
-                    // feeds OWE, so the line wins.
+                    // feeds OWE, so the line wins - and counting the
+                    // person in both would break the very tally this
+                    // block exists to let the floor run.
                     if (onLine.Contains(code)) continue;
 
                     if (!codes.TryGetValue(code, out var payrollCode)) continue;
@@ -260,6 +264,12 @@ namespace FactoryManagementSystem.Controllers
                 tailors = rows.Sum(r => r.tailors),
                 others = rows.Sum(r => r.others),
                 availableMinutes = (double)total * WorkingMinutesPerDay,
+                // The three figures that have to add up: everybody on
+                // a line who came in, everybody off one who came in,
+                // and the factory. The sheet prints all three so the
+                // floor can run the sum by eye.
+                onLinePresent,
+                factoryPresent = onLinePresent + total,
                 rows,
             });
         }

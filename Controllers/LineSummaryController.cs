@@ -1392,6 +1392,7 @@ namespace FactoryManagementSystem.Controllers
             int tailorsPresent = 0, othersPresent = 0, absent = 0, unknown = 0;
             int lentOutCount = 0, borrowedInCount = 0;
             int packerPresent = 0, checkerPresent = 0, helperPresent = 0, leaderPresent = 0;
+            int noTradePresent = 0;
 
             // The four trades the others column is made of, counted off the
             // layout's own section the moment somebody is ruled present, so
@@ -1399,7 +1400,13 @@ namespace FactoryManagementSystem.Controllers
             // second pass would be a second reading of the same rule, and the
             // day the two drifted the sheet would carry two different answers
             // for how many people stood on the line.
-            void Bucket(string? section)
+            // False where the layout's section is none of the four and not a
+            // tailor's either. Those people are allocated to a line and are
+            // not working it in any trade the sheet counts, so they are left
+            // out of its strength and counted apart - the report puts them
+            // with the people off the lines, which is where the floor says
+            // they belong.
+            bool Trade(string? section)
             {
                 switch ((section ?? string.Empty).Trim().ToUpperInvariant())
                 {
@@ -1407,7 +1414,10 @@ namespace FactoryManagementSystem.Controllers
                     case "CHECKERS": checkerPresent++; break;
                     case "SEWING HELPER": helperPresent++; break;
                     case "LINE LEADER": leaderPresent++; break;
+                    default: return false;
                 }
+                othersPresent++;
+                return true;
             }
 
             foreach (var (employeeCode, section) in employeeSectionMap)
@@ -1437,7 +1447,7 @@ namespace FactoryManagementSystem.Controllers
                     // response says the figure was estimated.
                     if (treatMissingAsPresent)
                     {
-                        if (isTailor) tailorsPresent++; else { othersPresent++; Bucket(section); }
+                        if (isTailor) tailorsPresent++; else if (!Trade(section)) noTradePresent++;
                     }
                     else
                     {
@@ -1450,7 +1460,7 @@ namespace FactoryManagementSystem.Controllers
                 if (trimmed.Equals("P", StringComparison.OrdinalIgnoreCase) ||
                     trimmed.Equals("Present", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (isTailor) tailorsPresent++; else { othersPresent++; Bucket(section); }
+                    if (isTailor) tailorsPresent++; else if (!Trade(section)) noTradePresent++;
                 }
                 else if (trimmed.Equals("A", StringComparison.OrdinalIgnoreCase) ||
                          trimmed.Equals("AB", StringComparison.OrdinalIgnoreCase) ||
@@ -1485,14 +1495,15 @@ namespace FactoryManagementSystem.Controllers
 
                     var sec = (section ?? "").Trim().ToUpper();
                     if (sec == "MAIN" || sec == "SUPER TEAM") tailorsPresent++;
-                    else { othersPresent++; Bucket(sec); }
+                    else if (!Trade(sec)) noTradePresent++;
                     borrowedInCount++;
                 }
             }
 
             return new AttendanceSplit(
                 tailorsPresent, othersPresent, absent, unknown, lentOutCount, borrowedInCount,
-                packerPresent, checkerPresent, helperPresent, leaderPresent);
+                packerPresent, checkerPresent, helperPresent, leaderPresent,
+                noTradePresent);
         }
 
         /// One day on one line, counted.
@@ -1506,7 +1517,14 @@ namespace FactoryManagementSystem.Controllers
         private sealed record AttendanceSplit(
             int TailorsPresent, int OthersPresent, int Absent, int Unknown,
             int LentOut, int BorrowedIn,
-            int PackerPresent, int CheckerPresent, int HelperPresent, int LeaderPresent);
+            int PackerPresent, int CheckerPresent, int HelperPresent, int LeaderPresent,
+
+            /// Allocated to the line, present, and working it in no trade
+            /// this sheet counts. NOT in [OthersPresent] and so not in the
+            /// line's total: the report shows them with the people off the
+            /// lines, and counting them here as well would put them in the
+            /// unit twice.
+            int NoTradePresent);
 
         /// Calls SewingProdRept ONCE for the whole [fromDate, toDate] range,
         /// for ALL lines (Line_No=0, CC_No="-") - the same all-lines call
@@ -2444,7 +2462,8 @@ namespace FactoryManagementSystem.Controllers
                         tailorsPresent + othersPresent > 0 ? 1 : 0,
                         samForDay == null ? null : Math.Round(o * samForDay.Value, 2),
                         split.PackerPresent, split.CheckerPresent,
-                        split.HelperPresent, split.LeaderPresent),
+                        split.HelperPresent, split.LeaderPresent,
+                        split.NoTradePresent),
                     // The CC and the SAM this day's figures were worked
                     // out from, carried out with them. They were being
                     // left behind, and the sheet then labelled every day
@@ -2505,7 +2524,14 @@ namespace FactoryManagementSystem.Controllers
             /// counted and where the reason they need not add up is set
             /// out.
             int PackerPresent = 0, int CheckerPresent = 0,
-            int HelperPresent = 0, int LeaderPresent = 0);
+            int HelperPresent = 0, int LeaderPresent = 0,
+
+            /// Allocated to the line, present, and working it in no trade
+            /// this sheet counts - see the Trade function in
+            /// ClassifyAttendance. NOT in [TotalPresent]: the report shows
+            /// them with the people off the lines, so counting them here
+            /// as well would put them in the unit twice.
+            int NoTradePresent = 0);
 
         private sealed record FactoryLine(
             int LineId, string LineName, string CcNo, double? Sam, int TotalPositions,
@@ -2607,6 +2633,11 @@ namespace FactoryManagementSystem.Controllers
             checkerPresent = line.Totals.CheckerPresent,
             helperPresent = line.Totals.HelperPresent,
             leaderPresent = line.Totals.LeaderPresent,
+
+            // On this line's layout, present, and working it in no trade
+            // the sheet counts - so NOT in totalPresent above, and shown
+            // with the people off the lines instead.
+            noTradePresent = line.Totals.NoTradePresent,
 
             absent = line.Totals.Absent,
             unknownAttendance = line.Totals.Unknown,
@@ -2710,6 +2741,7 @@ namespace FactoryManagementSystem.Controllers
                 checkerPresent = lines.Sum(l => l.Totals.CheckerPresent),
                 helperPresent = lines.Sum(l => l.Totals.HelperPresent),
                 leaderPresent = lines.Sum(l => l.Totals.LeaderPresent),
+                noTradePresent = lines.Sum(l => l.Totals.NoTradePresent),
 
                 absent = lines.Sum(l => l.Totals.Absent),
                 unknownAttendance = lines.Sum(l => l.Totals.Unknown),
@@ -2799,7 +2831,7 @@ namespace FactoryManagementSystem.Controllers
             var ownByDate = await FetchOwnAttendanceRangeAsync(lineId, days);
 
             int tp = 0, op = 0, ab = 0, un = 0, lo = 0, bi = 0;
-            int pk = 0, ck = 0, hp = 0, ll = 0;
+            int pk = 0, ck = 0, hp = 0, ll = 0, nt = 0;
             double output = 0, rej = 0, earned = 0;
             var anySam = false;
             var anyEstimated = false;
@@ -2854,6 +2886,7 @@ namespace FactoryManagementSystem.Controllers
                 ck += split.CheckerPresent;
                 hp += split.HelperPresent;
                 ll += split.LeaderPresent;
+                nt += split.NoTradePresent;
                 if (tailorsPresent + othersPresent > 0)
                 {
                     daysWorked++;
@@ -2901,7 +2934,7 @@ namespace FactoryManagementSystem.Controllers
                 new LineTotals(
                     tp, op, tp + op, ab, un, lo, bi, output, rej, anyEstimated,
                     daysWorked, anySam ? Math.Round(earned, 2) : null,
-                    pk, ck, hp, ll),
+                    pk, ck, hp, ll, nt),
                 ran.Item1,
                 ran.Item2);
         }

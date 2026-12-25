@@ -63,6 +63,32 @@ namespace FactoryManagementSystem.Controllers
             _departments = departments;
         }
 
+        /// The three trades worth naming off the lines, or nothing.
+        ///
+        /// A tailor, a checker and a helper are the people a sewing
+        /// line is short of, so a tailor in cutting or a checker in
+        /// packing is a question somebody can act on this morning. A
+        /// driver or an accountant is not: no line was ever held up
+        /// for want of one, and listing them would bury the three that
+        /// matter in a column of names nobody is going to read.
+        ///
+        /// Matched on what the designation contains, not what it
+        /// equals, because payroll writes TAILOR GRADE A and SEWING
+        /// HELPER and LINE CHECKER. Tailor is tested first: a grade or
+        /// a line number can follow the trade, but the trade is the
+        /// word that decides.
+        private static readonly string[] TradeOrder =
+            { "TAILOR", "CHECKER", "HELPER" };
+
+        private static string? Trade(string? designation)
+        {
+            var text = (designation ?? string.Empty).ToUpperInvariant();
+            if (text.Contains("TAILOR")) return "TAILOR";
+            if (text.Contains("CHECKER")) return "CHECKER";
+            if (text.Contains("HELPER")) return "HELPER";
+            return null;
+        }
+
         private static string Label(string? name)
         {
             var text = (name ?? string.Empty).Trim();
@@ -182,21 +208,16 @@ namespace FactoryManagementSystem.Controllers
             var present = new Dictionary<string, (string Label, int Total, int Tailors)>(
                 StringComparer.OrdinalIgnoreCase);
 
-            // And within each department, what payroll calls them.
+            // And within each department, how many tailors, checkers
+            // and helpers.
             //
-            // The tailor column says how many tailors are off the
-            // lines; it does not say what the other nine in cutting
-            // are, and "others" is not an answer anybody can act on. A
-            // tailor in cutting is a sewing operator not sewing, a
-            // checker is a checker, and a helper is neither - the
-            // floor needs the designation to know which of those it is
-            // looking at and whether anybody can be moved.
-            //
-            // Payroll's own designation, uppercased, grouped as it
-            // comes. Not mapped onto a tidier list: a name nobody
-            // recognises is a question for payroll, and inventing a
-            // category to hide it in would bury the one thing worth
-            // seeing.
+            // Those three and nothing else - see [Trade]. The tailor
+            // column says how many tailors are off the lines; it does
+            // not say what the other nine in cutting are, and "others"
+            // is not an answer anybody can act on. These are a subset
+            // of the department's people, not a breakdown of them: a
+            // department of seventeen may have eleven here and six
+            // drivers and clerks who are not worth naming.
             var roles = new Dictionary<string, Dictionary<string, int>>(
                 StringComparer.OrdinalIgnoreCase);
             var people = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -249,17 +270,17 @@ namespace FactoryManagementSystem.Controllers
                         row.Total + 1,
                         row.Tailors + (isTailor ? 1 : 0));
 
-                    var role = (employee?.DesignationName ?? string.Empty).Trim();
-                    role = role.Length == 0
-                        ? "(NO DESIGNATION)"
-                        : role.ToUpperInvariant();
-                    if (!roles.TryGetValue(label, out var within))
+                    var trade = Trade(employee?.DesignationName);
+                    if (trade != null)
                     {
-                        within = new Dictionary<string, int>(
-                            StringComparer.OrdinalIgnoreCase);
-                        roles[label] = within;
+                        if (!roles.TryGetValue(label, out var within))
+                        {
+                            within = new Dictionary<string, int>(
+                                StringComparer.OrdinalIgnoreCase);
+                            roles[label] = within;
+                        }
+                        within[trade] = within.GetValueOrDefault(trade) + 1;
                     }
-                    within[role] = within.GetValueOrDefault(role) + 1;
 
                     people.Add(code);
                 }
@@ -278,14 +299,20 @@ namespace FactoryManagementSystem.Controllers
                     tailors = r.Tailors,
                     others = r.Total - r.Tailors,
                     availableMinutes = (double)r.Total * WorkingMinutesPerDay,
-                    // Biggest first: the department's own shape, read
-                    // left to right.
-                    roles = roles.GetValueOrDefault(r.Label)
-                        ?.OrderByDescending(x => x.Value)
-                        .ThenBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
-                        .Select(x => new { role = x.Key, present = x.Value })
-                        .ToList()
-                        ?? [],
+                    // Always tailor, checker, helper in that order, so
+                    // the same trade sits in the same place down the
+                    // column and a row with no tailors reads as one at
+                    // a glance. Ordered by count instead, a reader has
+                    // to parse every row to find the tailors.
+                    roles = TradeOrder
+                        .Where(t => roles.GetValueOrDefault(r.Label)
+                            ?.ContainsKey(t) == true)
+                        .Select(t => new
+                        {
+                            role = t,
+                            present = roles[r.Label][t],
+                        })
+                        .ToList(),
                 })
                 .ToList();
 

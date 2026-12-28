@@ -99,6 +99,61 @@ namespace FactoryManagementSystem.Controllers
             return text.Length == 0 ? "(NO DEPARTMENT)" : text.ToUpperInvariant();
         }
 
+        /// The departments this block does not count at all.
+        ///
+        /// The factory's own list, given department by department. They
+        /// are the work that keeps the building open rather than the
+        /// work a sewing line is waiting on: nobody moves a security
+        /// guard onto a short line, and counting one as manpower makes
+        /// the figure the floor reads mean less, not more.
+        ///
+        /// They are not hidden - each has a page of its own where its
+        /// people are counted - and nothing here is a judgement about
+        /// them. It is only that this sheet is about the lines.
+        ///
+        /// IE and HO are in the list and not in the data: the factory
+        /// named them and the layouts call the first IED and have no
+        /// second. Kept so that a department added under either name
+        /// later is left out without anybody having to remember why.
+        private static readonly HashSet<string> NotCounted =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
+                "HR", "HUMAN RESOURCES", "HO", "HEAD OFFICE",
+                "ADMIN", "ADMINISTRATION",
+                "IE", "IED",
+                "TRANSPORT", "TRANSPORTS",
+                "ELECTRICAL", "MAINTENANCE", "SECURITY", "CIVIL",
+                "CANTEEN",
+                "TRAINING AND DEVELOPMENT", "TRAINING",
+            };
+
+        /// The departments that count their tailors and nobody else.
+        ///
+        /// Cutting and the stores hold a handful of sewing operators
+        /// who are off the lines today and could be back on one
+        /// tomorrow, which is the whole question this block exists to
+        /// answer. The rest of those departments - the cutters, the
+        /// storekeepers - are doing their own work and are no more a
+        /// line's to draw on than a driver is.
+        private static readonly HashSet<string> TailorsOnly =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
+                "CUTTING", "STORE", "STORES",
+            };
+
+        /// Staff, told apart from the floor by the code payroll gave
+        /// them: GUL for the lines, GUA for everybody else.
+        ///
+        /// Left out wherever a department layout puts them, because a
+        /// staff member sitting in quality is staff, not a checker the
+        /// floor can call on.
+        ///
+        /// Only here, never on a line. Two people on line 37 carry a
+        /// GUA code and work that line; the factory looked and said to
+        /// leave them where they are, so the line rows and every OWE
+        /// percentage on the sheet are untouched by this.
+        private const string StaffPrefix = "GUA";
+
         /// The direct block over a range, by department: everybody who came
         /// in and did not stand on a sewing line.
         ///
@@ -265,9 +320,22 @@ namespace FactoryManagementSystem.Controllers
                     if (!CompanyAttendanceService.IsPresent(payrollCode)) continue;
 
                     var label = Label(placement.Department);
+
+                    // The three rules the factory gave, in the order it
+                    // gave them. Applied here, at the door, so that the
+                    // department's total, its trades and the block's
+                    // minutes are all worked out from the same people -
+                    // a filter further down could leave a row whose
+                    // parts no longer add up to it.
+                    if (NotCounted.Contains(label)) continue;
+                    if (code.StartsWith(StaffPrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
                     byCode.TryGetValue(code, out var employee);
                     var isTailor = SummaryService.CategoryFor(
                         employee?.DeptName, employee?.DesignationName) == "Tailor";
+
+                    if (!isTailor && TailorsOnly.Contains(label)) continue;
 
                     present.TryGetValue(label, out var row);
                     present[label] = (

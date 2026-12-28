@@ -124,6 +124,24 @@ namespace FactoryManagementSystem.Controllers
                 "TRANSPORT", "TRANSPORTS",
                 "ELECTRICAL", "MAINTENANCE", "SECURITY", "CIVIL",
                 "CANTEEN",
+            };
+
+        /// Out of the block like the rest, and counted on the way out.
+        ///
+        /// The sheet prints the department as a row of its own below the
+        /// off-the-lines row, outside the unit's total: the people are
+        /// in the building and learning the job, which the floor wants
+        /// to see, and they are not manpower a line can call on, which
+        /// is why nothing adds them up.
+        ///
+        /// The upskilling row beside it holds the ones who have been set
+        /// up on an operation - a subset of these, shown again with
+        /// their output against their own target. Neither row is in any
+        /// total, so the overlap costs no arithmetic; it is two views of
+        /// one department, which is what the factory asked for.
+        private static readonly HashSet<string> TrainingDepartments =
+            new(StringComparer.OrdinalIgnoreCase)
+            {
                 "TRAINING AND DEVELOPMENT", "TRAINING",
             };
 
@@ -293,6 +311,11 @@ namespace FactoryManagementSystem.Controllers
             // without anybody noticing for two days.
             var onLinePresent = 0;
 
+            // The training department, counted here and reported on its
+            // own - see [TrainingDepartments].
+            var trainingPresent = 0;
+            var trainingTailors = 0;
+
             for (var day = from; day <= to; day = day.AddDays(1))
             {
                 var codes = await _attendance.GetCodesForDateAsync(day);
@@ -321,6 +344,22 @@ namespace FactoryManagementSystem.Controllers
 
                     var label = Label(placement.Department);
 
+                    byCode.TryGetValue(code, out var employee);
+                    var isTailor = SummaryService.CategoryFor(
+                        employee?.DeptName, employee?.DesignationName) == "Tailor";
+
+                    // Counted apart and reported apart: the sheet prints
+                    // a TRAINING row under the off-the-lines row and does
+                    // not add it into the unit. Everybody the department
+                    // holds, staff code or not - the factory asked for
+                    // the department, not a selection from it.
+                    if (TrainingDepartments.Contains(label))
+                    {
+                        trainingPresent++;
+                        if (isTailor) trainingTailors++;
+                        continue;
+                    }
+
                     // The three rules the factory gave, in the order it
                     // gave them. Applied here, at the door, so that the
                     // department's total, its trades and the block's
@@ -330,10 +369,6 @@ namespace FactoryManagementSystem.Controllers
                     if (NotCounted.Contains(label)) continue;
                     if (code.StartsWith(StaffPrefix, StringComparison.OrdinalIgnoreCase))
                         continue;
-
-                    byCode.TryGetValue(code, out var employee);
-                    var isTailor = SummaryService.CategoryFor(
-                        employee?.DeptName, employee?.DesignationName) == "Tailor";
 
                     if (!isTailor && TailorsOnly.Contains(label)) continue;
 
@@ -410,6 +445,18 @@ namespace FactoryManagementSystem.Controllers
                 onLinePresent,
                 factoryPresent = onLinePresent + total,
                 rows,
+                // Beside the block, never inside it: not in [rows], not
+                // in [present], not in [availableMinutes]. The sheet
+                // prints it as a row of its own under the off-the-lines
+                // row and adds it to nothing - see [TrainingDepartments].
+                training = new
+                {
+                    present = trainingPresent,
+                    tailors = trainingTailors,
+                    others = trainingPresent - trainingTailors,
+                    availableMinutes =
+                        (double)trainingPresent * WorkingMinutesPerDay,
+                },
             });
         }
     }

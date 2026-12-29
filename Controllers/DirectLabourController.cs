@@ -315,6 +315,8 @@ namespace FactoryManagementSystem.Controllers
             // own - see [TrainingDepartments].
             var trainingPresent = 0;
             var trainingTailors = 0;
+            var trainingRoles = new Dictionary<string, int>(
+                StringComparer.OrdinalIgnoreCase);
 
             for (var day = from; day <= to; day = day.AddDays(1))
             {
@@ -357,6 +359,18 @@ namespace FactoryManagementSystem.Controllers
                     {
                         trainingPresent++;
                         if (isTailor) trainingTailors++;
+                        // Broken down by trade like every other row, so
+                        // the TRAINING line adds up the same way. Today
+                        // the department holds five tailors and three
+                        // people the trades do not name, and reporting
+                        // only the tailors left a row of five against a
+                        // total of eight with nothing to explain it.
+                        var trainingTrade = Trade(employee?.DesignationName);
+                        if (trainingTrade != null)
+                        {
+                            trainingRoles[trainingTrade] =
+                                trainingRoles.GetValueOrDefault(trainingTrade) + 1;
+                        }
                         continue;
                     }
 
@@ -474,6 +488,15 @@ namespace FactoryManagementSystem.Controllers
                     others = trainingPresent - trainingTailors,
                     availableMinutes =
                         (double)trainingPresent * WorkingMinutesPerDay,
+                    // The same shape as a department's row, so the sheet
+                    // can print the TRAINING line through the same
+                    // columns and have it come to its own total.
+                    roles = TradeOrder
+                        .Where(t => trainingRoles.ContainsKey(t))
+                        .Select(t => new { role = t, present = trainingRoles[t] })
+                        .ToList(),
+                    unallocated = trainingPresent
+                        - TradeOrder.Sum(t => trainingRoles.GetValueOrDefault(t)),
                 },
             });
         }

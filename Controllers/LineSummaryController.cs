@@ -96,7 +96,8 @@ namespace FactoryManagementSystem.Controllers
             ICcRepository ccs,
             ILogger<LineSummaryController> logger,
             IMemoryCache answers,
-            Services.Attendance.PayrollSnapshotRepository? payrollSnapshots = null)
+            Services.Attendance.PayrollSnapshotRepository? payrollSnapshots = null,
+            Services.Production.FactoryOweHourlyService? hourlyOwe = null)
         {
             _layouts = layouts;
             _attendance = attendance;
@@ -106,7 +107,13 @@ namespace FactoryManagementSystem.Controllers
             _logger = logger;
             _answers = answers;
             _payrollSnapshots = payrollSnapshots;
+            _hourlyOwe = hourlyOwe;
         }
+
+        /// Null when Supabase is not configured, like the payroll
+        /// snapshots above: the hourly readings live in a Postgres table.
+        /// The sheet draws without it, one figure short.
+        private readonly Services.Production.FactoryOweHourlyService? _hourlyOwe;
 
         /// Finished answers from the two whole-floor endpoints, kept for a
         /// moment so that asking the same question twice reads the
@@ -1812,6 +1819,21 @@ namespace FactoryManagementSystem.Controllers
                     .OrderBy(l => l.LineId)
                     .ToList();
 
+                // The same OWE, hour by hour, for one day.
+                //
+                // Only for one day, and deliberately: the hours of a week
+                // are seven different Tuesdays laid on top of each other,
+                // and a strip that averaged them would say nothing about
+                // any of them. Built from these same lines, so the last
+                // cumulative figure is the factory OWE beside it rather
+                // than a second opinion about it.
+                var hourly = _hourlyOwe is not null && from == to
+                    ? await _hourlyOwe.GetAsync(
+                        from,
+                        lines.Select(l => new Services.Production.FactoryOweHourlyService.Line(
+                            l.LineId, l.Sam, l.Totals.TotalPresent)).ToList())
+                    : new List<Services.Production.FactoryOweHourlyService.Hour>();
+
                 var answer = new
                 {
                     fromDate = from,
@@ -1823,6 +1845,19 @@ namespace FactoryManagementSystem.Controllers
                     // reader that the cache serves.
                     lines = lines.Select(Project).ToList(),
                     overall = BuildOverall(lines),
+                    hourly = hourly.Select(h => new
+                    {
+                        slotIndex = h.SlotIndex,
+                        label = h.Label,
+                        minutes = h.Minutes,
+                        output = h.Output,
+                        earnedMinutes = h.EarnedMinutes,
+                        availableMinutes = h.AvailableMinutes,
+                        owePercent = h.OwePercent,
+                        cumulativeEarnedMinutes = h.CumulativeEarnedMinutes,
+                        cumulativeAvailableMinutes = h.CumulativeAvailableMinutes,
+                        cumulativeOwePercent = h.CumulativeOwePercent,
+                    }).ToList(),
                 };
 
                 _answers.Set(key, answer, AnswerTtl);

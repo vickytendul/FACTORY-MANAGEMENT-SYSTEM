@@ -410,6 +410,9 @@ if (hasSupabase)
     // The vendor has no hourly figure; this is how one is made.
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Production.ProductionSnapshotRepository>();
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Production.HourlyProductionService>();
+    // The same readings read the other way round: the factory's OWE for
+    // each hour that has closed, for the strip on the OWE sheet.
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Production.FactoryOweHourlyService>();
     // And a timer to take those readings, because a reading not taken
     // while the hour was ending can never be taken afterwards. The
     // screen used to be the only thing taking them, which made the

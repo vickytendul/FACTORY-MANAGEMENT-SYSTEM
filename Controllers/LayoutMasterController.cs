@@ -85,14 +85,15 @@ namespace FactoryManagementSystem.Controllers
             return Ok(new { Success = true, LayoutNo = targetLayoutNo });
         }
 
-        /// Still Admin, and deliberately not widened with the two above.
+        /// The same three tiers as the save, asked for separately.
         ///
-        /// This removes a whole layout rather than editing one, and the
-        /// factory asked for IE and production to be able to save. If
-        /// they need to drop a layout as well, say so and it moves - but
-        /// it is not what was asked, and a destructive action is the
-        /// wrong thing to hand out on an assumption.
-        [Authorize(Roles = "Admin")]
+        /// This one removes a whole layout rather than editing it, so it
+        /// was left at Admin when the save was widened and handed over
+        /// only when the factory said to. The guard inside the operation
+        /// still refuses a layout that has allocations standing on it,
+        /// which is what stops a delete here from taking people off the
+        /// floor by surprise.
+        [Authorize(Roles = "Admin,IE,Production")]
         [HttpDelete]
         public async Task<IActionResult> DeleteLayout(int ccId, int layoutNo)
         {

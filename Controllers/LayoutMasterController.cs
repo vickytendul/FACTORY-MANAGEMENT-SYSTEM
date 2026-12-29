@@ -11,7 +11,6 @@ namespace FactoryManagementSystem.Controllers
     [Route("api/[controller]")]
     public class LayoutMasterController : ControllerBase
     {
-        private readonly LineAllocationSummaryRebuildQueue _summaryRebuilds;
         private readonly ILayoutRepository _layouts;
 
         /// OperationIds and LayoutMaster ids. Separate from the repository
@@ -20,13 +19,11 @@ namespace FactoryManagementSystem.Controllers
         private readonly ILayoutIdAllocator _ids;
 
         public LayoutMasterController(
-            LineAllocationSummaryRebuildQueue summaryRebuilds,
             ILayoutRepository layouts,
             ILayoutIdAllocator ids)
         {
             _layouts = layouts;
             _ids = ids;
-            _summaryRebuilds = summaryRebuilds;
         }
 
         [HttpGet]
@@ -78,10 +75,6 @@ namespace FactoryManagementSystem.Controllers
             if (result.Status == LayoutWriteStatus.SourceLayoutNotFound)
                 return NotFound(new { Success = false, Message = "Source layout was not found." });
 
-            // Source write already committed successfully above, so the
-            // summary rebuild is queued rather than awaited: it must never
-            // fail this response, and it must never delay one either.
-            _summaryRebuilds.Request();
             return Ok(new { Success = true, LayoutNo = targetLayoutNo });
         }
 
@@ -108,10 +101,6 @@ namespace FactoryManagementSystem.Controllers
             if (result.Status == LayoutWriteStatus.AllocationsExist)
                 return BadRequest(new { Success = false, Message = "This layout cannot be deleted because allocations exist." });
 
-            // Source write already committed successfully above, so the
-            // summary rebuild is queued rather than awaited: it must never
-            // fail this response, and it must never delay one either.
-            _summaryRebuilds.Request();
             return Ok(new { Success = true });
         }
 
@@ -302,12 +291,6 @@ namespace FactoryManagementSystem.Controllers
                 new MasterBatchPlan(ccId, layoutNo, writes, deletes));
             if (removedMasterIds.Count > 0)
                 await _layouts.ReleaseActiveAllocationsForLayoutMastersAsync(removedMasterIds);
-                // Source write already committed successfully above, so the
-                // summary rebuild is queued rather than awaited: it must never
-                // fail this response, and it must never delay one either. Six
-                // whole-collection reads inside the request were what made a
-                // Layout Master save time out as "Failed to fetch".
-                _summaryRebuilds.Request();
 
                 return Ok(new { Success = true, Message = "Layout saved successfully." });
             }

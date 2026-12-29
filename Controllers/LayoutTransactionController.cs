@@ -14,7 +14,6 @@ namespace FactoryManagementSystem.Controllers
         private readonly ApplicationDbContext _context;
         private readonly SummaryService _summaryService;
         private readonly CompanyApiClient _companyApiClient;
-        private readonly LineAllocationSummaryRebuildQueue _summaryRebuilds;
         private readonly ILayoutRepository _layouts;
 
         /// Reserves a document id for each new allocation before it is
@@ -30,7 +29,6 @@ namespace FactoryManagementSystem.Controllers
             ApplicationDbContext context,
             SummaryService summaryService,
             CompanyApiClient companyApiClient,
-            LineAllocationSummaryRebuildQueue summaryRebuilds,
             ILayoutRepository layouts,
             ILayoutIdAllocator ids)
         {
@@ -39,7 +37,6 @@ namespace FactoryManagementSystem.Controllers
             _context = context;
             _summaryService = summaryService;
             _companyApiClient = companyApiClient;
-            _summaryRebuilds = summaryRebuilds;
         }
 
         [HttpPost]
@@ -49,9 +46,6 @@ namespace FactoryManagementSystem.Controllers
             {
                 await SyncLayoutAsync(request, isNew: true);
                 _layouts.InvalidateLayoutTransactionsCache();
-                // Source write already committed successfully above - a
-                // summary rebuild failure here must never fail this response.
-                _summaryRebuilds.Request();
                 return Ok(new { Success = true, Message = "Layout Allocation Saved Successfully." });
             }
             catch (Exception ex)
@@ -67,9 +61,6 @@ namespace FactoryManagementSystem.Controllers
             {
                 await SyncLayoutAsync(request, isNew: false);
                 _layouts.InvalidateLayoutTransactionsCache();
-                // Source write already committed successfully above - a
-                // summary rebuild failure here must never fail this response.
-                _summaryRebuilds.Request();
                 return Ok(new { Success = true, Message = "Layout Allocation Updated Successfully." });
             }
             catch (Exception ex)
@@ -239,14 +230,10 @@ namespace FactoryManagementSystem.Controllers
 
         // One-time migration: populate Section on existing LayoutTransaction records
         //
-        // Deliberately does NOT trigger a LineAllocationSummary rebuild:
-        // this action only ever changes the Section field, and
-        // LineAllocationSummaryService/GetAllocationSummaryAsync's
-        // allocatedCount already counts every section (not just MAIN) and
-        // never reads LayoutTransaction.Section at all - confirmed by
-        // re-reading BuildSummary before making this decision. CC/Layout
-        // derivation also never reads Section. So no summary field can
-        // possibly change as a result of this action.
+        // Nothing has to be rebuilt afterwards. The Home Screen summary is
+        // computed live from the layouts on every request, and this action
+        // only ever changes the Section field - which that calculation
+        // reads off the LayoutMaster, never off the transaction.
         [HttpGet("migrate-section")]
         public async Task<IActionResult> MigrateSection()
         {
@@ -620,10 +607,6 @@ namespace FactoryManagementSystem.Controllers
                     employeeLookup);
             }
 
-            // Source write (the atomic release transaction above) already
-            // committed successfully - a summary rebuild failure here must
-            // never fail this response.
-            _summaryRebuilds.Request();
 
             return releasedCodes.Count;
         }

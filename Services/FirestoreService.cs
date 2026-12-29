@@ -54,7 +54,6 @@ namespace FactoryManagementSystem.Services
         public CollectionReference Counters => _db.Collection("Counters");
         public CollectionReference Summary => _db.Collection("Summary");
         public CollectionReference SkillTransactions => _db.Collection("SkillTransactions");
-        public CollectionReference LineAllocationSummaries => _db.Collection("LineAllocationSummaries");
         public CollectionReference OperationIdLookup => _db.Collection("OperationIdLookup");
         public CollectionReference Users => _db.Collection("Users");
         public CollectionReference Settings => _db.Collection("Settings");

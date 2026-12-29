@@ -756,11 +756,10 @@ public class LineStrengthReportService
         };
     }
 
-    // Extracted (pure refactor, no behavior change) so
-    // LineAllocationSummaryService.GetPersistedSummariesAsync can compute
-    // percentage/status from persisted RequiredCount/AllocatedCount using
-    // this EXACT same formula, instead of duplicating it - the two callers
-    // can never drift apart because there is only one copy of this logic.
+    // The one copy of the percentage and status rule. It was extracted
+    // when a second caller computed them from a persisted summary; that
+    // summary is gone and the figures are worked out live, but the rule
+    // stays here on its own so the card and the report cannot drift.
     public static (int? Percentage, string Status) ComputePercentageAndStatus(int requiredCount, int allocatedCount)
     {
         if (requiredCount > 0)

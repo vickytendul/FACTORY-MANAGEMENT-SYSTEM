@@ -8,12 +8,10 @@ namespace FactoryManagementSystem.Controllers;
 public class LineStrengthReportController : ControllerBase
 {
     private readonly LineStrengthReportService _reportService;
-    private readonly LineAllocationSummaryService _summaryService;
 
-    public LineStrengthReportController(LineStrengthReportService reportService, LineAllocationSummaryService summaryService)
+    public LineStrengthReportController(LineStrengthReportService reportService)
     {
         _reportService = reportService;
-        _summaryService = summaryService;
     }
 
     [HttpGet]
@@ -91,19 +89,25 @@ public class LineStrengthReportController : ControllerBase
     // row per active Line (required/allocated/percentage/status only, no
     // per-department breakdown, no employee data).
     //
-    // Reads ONLY the persisted LineAllocationSummaries collection - proven
-    // field-by-field identical to the live GetAllocationSummaryAsync()
-    // calculation before this switch was made. Does NOT call
-    // GetActiveLinesAsync/GetActiveLayoutTransactionsAsync/
-    // GetActiveMainLayoutMasterCountsAsync, no EmployeeMaster read, no
-    // Company API call. Response shape/DTO is unchanged - the frontend
-    // requires no changes.
+    // Computed live, from Supabase, on every request.
+    //
+    // It used to be read from a single Firestore document that every
+    // layout write rebuilt in the background. That document was a cache
+    // built when the live calculation meant 581 Firestore reads; the
+    // layouts now live in Supabase, where the same calculation is a
+    // handful of indexed queries, so the cache bought nothing and cost
+    // correctness: anything that changed the layouts without going
+    // through this backend left the card showing figures that no longer
+    // matched the data underneath, with nothing to say so. Line 5 read
+    // 25 of 24 while its layout held 26 stations with 26 people on them.
+    //
+    // Response shape is unchanged - the same DTO the rebuild wrote.
     [HttpGet("allocated-lines")]
     public async Task<IActionResult> GetAllocatedLines()
     {
         try
         {
-            var result = await _summaryService.GetPersistedSummariesAsync();
+            var result = await _reportService.GetAllocationSummaryAsync();
             return Ok(result);
         }
         catch (Exception ex)

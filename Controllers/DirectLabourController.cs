@@ -421,6 +421,23 @@ namespace FactoryManagementSystem.Controllers
                             present = roles[r.Label][t],
                         })
                         .ToList(),
+                    // Everybody in the row that the three trades do not
+                    // name. A LINE QC is not a CHECKER and a LINE
+                    // LEADER is not a HELPER - the word decides, and
+                    // neither designation carries one of the three.
+                    //
+                    // Without this the row's trades come to less than
+                    // its own total and the sheet reads as arithmetic
+                    // that does not work. The people were always there
+                    // and always counted; this is the column that says
+                    // where they went, so the row adds up by eye.
+                    //
+                    // Not another trade. It is the remainder, worked
+                    // out from the figures beside it rather than
+                    // counted separately, so it cannot drift from them.
+                    unallocated = r.Total - TradeOrder.Sum(t =>
+                        roles.GetValueOrDefault(r.Label)
+                            ?.GetValueOrDefault(t) ?? 0),
                 })
                 .ToList();
 
@@ -437,6 +454,7 @@ namespace FactoryManagementSystem.Controllers
                 present = total,
                 tailors = rows.Sum(r => r.tailors),
                 others = rows.Sum(r => r.others),
+                unallocated = rows.Sum(r => r.unallocated),
                 availableMinutes = (double)total * WorkingMinutesPerDay,
                 // The three figures that have to add up: everybody on
                 // a line who came in, everybody off one who came in,

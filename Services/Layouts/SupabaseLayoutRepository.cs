@@ -63,6 +63,17 @@ namespace FactoryManagementSystem.Services.Layouts
         private const string AllTransactionsKey = "supabase_all_layout_transactions";
         private const string MasterCountsKey = "supabase_active_main_master_counts";
         private const string OthersCountsKey = "supabase_active_others_master_counts";
+
+        /// Every operation of every layout - 1318 rows, 142 kB.
+        ///
+        /// Cached whole and then filtered in memory, because the question
+        /// callers actually ask is "the masters these allocations stand
+        /// on", and that answer is a different set of ids on every page
+        /// while the table behind it is the same 142 kB each time. Read
+        /// by id it was 38 kB a request and never cached: the Home Screen
+        /// alone asks on every load, and so do the factory report, the
+        /// section backfill and the orphan sweep.
+        private const string MastersKey = "supabase_all_layout_masters";
         /// Ten minutes, and it used to be one.
         ///
         /// A minute was shorter than the screens that read it. They
@@ -281,6 +292,7 @@ namespace FactoryManagementSystem.Services.Layouts
         {
             _cache.Remove(MasterCountsKey);
             _cache.Remove(OthersCountsKey);
+            _cache.Remove(MastersKey);
         }
 
         // ── LayoutMaster reads ──────────────────────────────────────────
@@ -288,17 +300,30 @@ namespace FactoryManagementSystem.Services.Layouts
         public Task<List<LayoutMaster>> GetAllLayoutMastersByCcAsync(int ccId) =>
             QueryAsync(MasterCols + " where cc_id = @cc", ReadMaster, new NpgsqlParameter("cc", ccId));
 
-        public Task<List<LayoutMaster>> GetAllLayoutMastersAsync() =>
-            QueryAsync(MasterCols, ReadMaster);
-
-        public Task<List<LayoutMaster>> GetLayoutMastersByIdsAsync(IEnumerable<int> ids)
+        public async Task<List<LayoutMaster>> GetAllLayoutMastersAsync()
         {
-            var list = ids.Distinct().ToArray();
-            if (list.Length == 0) return Task.FromResult(new List<LayoutMaster>());
-            // One statement whatever the count - Postgres has no 30-value
-            // IN limit to chunk around.
-            return QueryAsync(MasterCols + " where layout_master_id = any(@ids)", ReadMaster,
-                new NpgsqlParameter("ids", list));
+            if (_cache.TryGetValue(MastersKey, out List<LayoutMaster>? cached)
+                && cached != null)
+            {
+                return cached;
+            }
+
+            var result = await QueryAsync(MasterCols, ReadMaster);
+            _cache.Set(MastersKey, result, MasterTtl);
+            return result;
+        }
+
+        public async Task<List<LayoutMaster>> GetLayoutMastersByIdsAsync(IEnumerable<int> ids)
+        {
+            var wanted = ids.ToHashSet();
+            if (wanted.Count == 0) return new List<LayoutMaster>();
+
+            // Off the cached table rather than a query per id set. Id here
+            // is layout_master_id, the same column the statement this
+            // replaced filtered on, so the rows returned are unchanged.
+            return (await GetAllLayoutMastersAsync())
+                .Where(m => wanted.Contains(m.Id))
+                .ToList();
         }
 
         // ── LayoutTransaction reads ─────────────────────────────────────
@@ -595,6 +620,14 @@ namespace FactoryManagementSystem.Services.Layouts
             }
 
             await tx.CommitAsync();
+
+            // The layout just changed, so what is cached about it is now
+            // last-minute's answer. The Firestore store cleared its own
+            // after a master write and this one never did: a save moved
+            // the stations underneath the counts, and the Home Screen
+            // went on reading the ones from before it for ten minutes
+            // with nothing to say so.
+            InvalidateLayoutMastersCache();
             return plan.Writes.Count;
         }
 

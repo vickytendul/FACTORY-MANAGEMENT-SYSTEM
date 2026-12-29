@@ -44,7 +44,21 @@ namespace FactoryManagementSystem.Controllers
             return Ok(layout);
         }
 
-        [Authorize(Roles = "Admin")]
+        /// Industrial engineering and production as well as the three
+        /// who answer for the factory.
+        ///
+        /// A layout is the operation breakdown of a garment, which is
+        /// IE's work and production's to adjust at the line. Admin was
+        /// the only tier allowed to save, and Admin is GM-OPERATIONS,
+        /// FACTORY MANAGER and AGM and nobody else - so the people whose
+        /// job this is could open the page, change a row and find the
+        /// save refused, with the page's GET left unguarded and giving
+        /// no hint that it would be.
+        ///
+        /// Copying a layout is a save of the same kind: it writes the
+        /// rows of one onto another, so it takes the same three tiers.
+        /// Deleting a whole layout does not - see there.
+        [Authorize(Roles = "Admin,IE,Production")]
         [HttpPost("copy")]
         public async Task<IActionResult> CopyLayout(int ccId, int sourceLayoutNo, int targetLayoutNo)
         {
@@ -71,6 +85,13 @@ namespace FactoryManagementSystem.Controllers
             return Ok(new { Success = true, LayoutNo = targetLayoutNo });
         }
 
+        /// Still Admin, and deliberately not widened with the two above.
+        ///
+        /// This removes a whole layout rather than editing one, and the
+        /// factory asked for IE and production to be able to save. If
+        /// they need to drop a layout as well, say so and it moves - but
+        /// it is not what was asked, and a destructive action is the
+        /// wrong thing to hand out on an assumption.
         [Authorize(Roles = "Admin")]
         [HttpDelete]
         public async Task<IActionResult> DeleteLayout(int ccId, int layoutNo)
@@ -180,7 +201,8 @@ namespace FactoryManagementSystem.Controllers
             }
         }
 
-        [Authorize(Roles = "Admin")]
+        /// The save itself - see the note on CopyLayout for who and why.
+        [Authorize(Roles = "Admin,IE,Production")]
         [HttpPut("batch")]
         public async Task<IActionResult> BatchSave(int ccId, int layoutNo = 1, [FromBody] List<LayoutMasterSaveRequest>? items = null)
         {
@@ -197,109 +219,88 @@ namespace FactoryManagementSystem.Controllers
                 if (invalidItem != null)
                     return BadRequest(new { Success = false, Message = "Every layout row must have an operation name." });
 
-                // FRESH, and now store-agnostic. Ordered by DisplayOrder
-                // because this save is positional: row i of the request
-                // overwrites row i of what is already there, which is what
-                // keeps a LayoutMaster.Id attached to its position in the
-                // layout rather than to its operation name.
+                // FRESH and store-agnostic. DisplayOrder is used only to
+                // keep the rendered order; operation identity is matched
+                // below by OperationId so deleting or reordering a row does
+                // not transfer its LayoutMaster id to another operation.
                 var existingDocs = (await _layouts.GetAllMastersByCcFreshAsync(ccId))
                 .Where(x => NormalizeLayoutNo(x.Record.LayoutNo) == layoutNo)
                 .OrderBy(x => x.Record.DisplayOrder)
                 .ToList();
 
-            var writes = new List<ResolvedMasterRow>();
-            var deletes = new List<string>();
-
-            var identityKeys = new List<(int, string, string, string, string)>();
-            for (int i = 0; i < items.Count; i++)
+            // Match saved operations by their stable OperationId, not by
+            // their position. A positional save after deleting a middle row
+            // used to put the next operation's fields on the deleted row's
+            // LayoutMaster id; its employee stayed allocated to the wrong
+            // station, while the last row's employee became an invisible
+            // orphan. Unmatched master ids are the operations truly removed.
+            var availableDocs = existingDocs.ToList();
+            var matchedRows = new List<(LayoutMasterSaveRequest Item, IdentifiedMaster? Existing)>();
+            foreach (var item in items)
             {
-                if (i < existingDocs.Count)
-                {
-                    if (existingDocs[i].Record.OperationId == 0)
-                        identityKeys.Add((ccId, items[i].OperationName, items[i].MachineType ?? "", items[i].OperationGrade ?? "", items[i].Section ?? "MAIN"));
-                }
-                else
-                {
-                    identityKeys.Add((ccId, items[i].OperationName, items[i].MachineType ?? "", items[i].OperationGrade ?? "", items[i].Section ?? "MAIN"));
-                }
+                var existing = item.OperationId > 0
+                    ? availableDocs.FirstOrDefault(x => x.Record.OperationId == item.OperationId)
+                    : null;
+                existing ??= availableDocs.FirstOrDefault(x => x.Record.OperationId <= 0);
+                if (existing != null) availableDocs.Remove(existing);
+                matchedRows.Add((item, existing));
             }
 
+            var identityKeys = matchedRows
+                .Where(x => x.Item.OperationId <= 0 &&
+                    (x.Existing == null || x.Existing.Record.OperationId <= 0))
+                .Select(x => (
+                    ccId,
+                    x.Item.OperationName,
+                    x.Item.MachineType ?? string.Empty,
+                    x.Item.OperationGrade ?? string.Empty,
+                    x.Item.Section ?? "MAIN"))
+                .ToList();
             var operationIds = await _ids.GetOrCreateOperationIdsAsync(identityKeys);
+            var operationIdIndex = 0;
+            var newRecordCount = matchedRows.Count(x => x.Existing == null);
+            var maxExistingId = existingDocs.Select(x => x.Record.Id).DefaultIfEmpty(0).Max();
+            var nextId = newRecordCount > 0
+                ? await _ids.ReserveLayoutMasterIdsAsync(newRecordCount, maxExistingId)
+                : 0;
 
-            int operationIdIndex = 0;
-            var newRecordCount = 0;
-            var maxExistingId = 0;
-
-            for (int i = 0; i < items.Count; i++)
+            var writes = new List<ResolvedMasterRow>(matchedRows.Count);
+            for (var i = 0; i < matchedRows.Count; i++)
             {
-                var item = items[i];
-                if (i < existingDocs.Count)
-                {
-                    var record = existingDocs[i].Record;
-                    // The row keeps its Id and its document id; only its
-                    // contents and position are rewritten. An existing
-                    // OperationId is never reallocated.
-                    writes.Add(new ResolvedMasterRow(
-                        existingDocs[i].DocumentId,
-                        record.Id,
-                        ccId,
-                        layoutNo,
-                        i + 1,
-                        record.OperationId == 0 ? operationIds[operationIdIndex++] : record.OperationId,
-                        item.OperationName,
-                        item.OperationGrade ?? string.Empty,
-                        item.MachineType ?? string.Empty,
-                        i + 1,
-                        string.IsNullOrWhiteSpace(item.Section) ? "MAIN" : item.Section,
-                        true,
-                        item.IsRequired));
-                    maxExistingId = Math.Max(maxExistingId, record.Id);
-                }
+                var (item, existing) = matchedRows[i];
+                int operationId;
+                if (item.OperationId > 0)
+                    operationId = item.OperationId;
+                else if (existing != null && existing.Record.OperationId > 0)
+                    operationId = existing.Record.OperationId;
                 else
-                {
-                    newRecordCount++;
-                }
+                    operationId = operationIds[operationIdIndex++];
+                writes.Add(new ResolvedMasterRow(
+                    existing?.DocumentId ?? _ids.NewDocumentId(nameof(LayoutMaster)),
+                    existing?.Record.Id ?? nextId++,
+                    ccId,
+                    layoutNo,
+                    i + 1,
+                    operationId,
+                    item.OperationName,
+                    item.OperationGrade ?? string.Empty,
+                    item.MachineType ?? string.Empty,
+                    i + 1,
+                    string.IsNullOrWhiteSpace(item.Section) ? "MAIN" : item.Section,
+                    true,
+                    item.IsRequired));
             }
 
-            // Surplus rows from a previous, longer layout. A HARD delete,
-            // preserved as such: DeleteLayout relies on rows actually
-            // disappearing, and a soft delete would leave them to be
-            // resurrected by the next positional save.
-            for (int i = items.Count; i < existingDocs.Count; i++)
-            {
-                deletes.Add(existingDocs[i].DocumentId);
-            }
+            // These are the master ids actually removed by the edit. Release
+            // their active allocations so the employees return to Balance to
+            // Allocate and do not remain counted against an orphaned row.
+            var removedMasterIds = availableDocs.Select(x => x.Record.Id).ToList();
+            var deletes = availableDocs.Select(x => x.DocumentId).ToList();
 
-            if (newRecordCount > 0)
-            {
-                // maxExistingId is still the floor, so a counter that has
-                // fallen behind cannot hand back an id this layout already
-                // uses - the same guard as before, now applied inside one
-                // transaction rather than across a read and a later write.
-                int nextId = await _ids.ReserveLayoutMasterIdsAsync(newRecordCount, maxExistingId);
-
-                for (int i = existingDocs.Count; i < items.Count; i++)
-                {
-                    var item = items[i];
-                    writes.Add(new ResolvedMasterRow(
-                        _ids.NewDocumentId(nameof(LayoutMaster)),
-                        nextId + (i - existingDocs.Count),
-                        ccId,
-                        layoutNo,
-                        i + 1,
-                        operationIds[operationIdIndex++],
-                        item.OperationName,
-                        item.OperationGrade ?? string.Empty,
-                        item.MachineType ?? string.Empty,
-                        i + 1,
-                        string.IsNullOrWhiteSpace(item.Section) ? "MAIN" : item.Section,
-                        true,
-                        item.IsRequired));
-                }
-            }
-
-                await _layouts.ApplyMasterBatchAsync(
-                    new MasterBatchPlan(ccId, layoutNo, writes, deletes));
+            await _layouts.ApplyMasterBatchAsync(
+                new MasterBatchPlan(ccId, layoutNo, writes, deletes));
+            if (removedMasterIds.Count > 0)
+                await _layouts.ReleaseActiveAllocationsForLayoutMastersAsync(removedMasterIds);
                 // Source write already committed successfully above, so the
                 // summary rebuild is queued rather than awaited: it must never
                 // fail this response, and it must never delay one either. Six

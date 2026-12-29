@@ -441,6 +441,15 @@ namespace FactoryManagementSystem.Services.Layouts
                 () => _firebase.ReleaseActiveAllocationsAsync(lineId, ccId),
                 () => _supabase.ReleaseActiveAllocationsAsync(lineId, ccId));
 
+        public Task<List<string>> ReleaseActiveAllocationsForLayoutMastersAsync(
+            IEnumerable<int> layoutMasterIds)
+        {
+            var ids = layoutMasterIds.Distinct().ToArray();
+            return MirrorAsync($"ReleaseAllocationsForLayoutMasters:{ids.Length}",
+                () => _firebase.ReleaseActiveAllocationsForLayoutMastersAsync(ids),
+                () => _supabase.ReleaseActiveAllocationsForLayoutMastersAsync(ids));
+        }
+
         public Task<int> AssignTransactionSectionsAsync(IReadOnlyList<(string DocumentId, string Section)> assignments) =>
             MirrorAsync($"AssignTransactionSections:{assignments.Count}",
                 () => _firebase.AssignTransactionSectionsAsync(assignments),

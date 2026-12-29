@@ -145,6 +145,11 @@ namespace FactoryManagementSystem.Services.Layouts
         /// the employee codes that were freed. Atomic.
         Task<List<string>> ReleaseActiveAllocationsAsync(int lineId, int ccId);
 
+        /// Deactivates active allocations for LayoutMaster rows removed from
+        /// a CC layout and returns the employee codes that were freed.
+        Task<List<string>> ReleaseActiveAllocationsForLayoutMastersAsync(
+            IEnumerable<int> layoutMasterIds);
+
         /// Sets Section on the given transactions, addressed by store
         /// identity. The one-off backfill endpoint; changes nothing else.
         Task<int> AssignTransactionSectionsAsync(IReadOnlyList<(string DocumentId, string Section)> assignments);

@@ -446,6 +446,45 @@ namespace FactoryManagementSystem.Services.Layouts
             return released;
         }
 
+        public async Task<List<string>> ReleaseActiveAllocationsForLayoutMastersAsync(
+            IEnumerable<int> layoutMasterIds)
+        {
+            var ids = layoutMasterIds.Where(id => id > 0).Distinct().ToArray();
+            if (ids.Length == 0) return new List<string>();
+
+            var releasedCodes = new List<string>();
+            // Firestore whereIn accepts at most 30 values. Each chunk is
+            // released in a transaction so a row cannot remain active after
+            // the corresponding master operation has been deleted.
+            foreach (var chunk in ids.Chunk(30))
+            {
+                var query = _firestore.LayoutTransactions
+                    .WhereIn(nameof(LayoutTransaction.LayoutMasterId), chunk);
+                var codes = await _firestore.Db.RunTransactionAsync(async transaction =>
+                {
+                    var snapshot = await transaction.GetSnapshotAsync(query);
+                    var result = new List<string>();
+                    foreach (var doc in snapshot.Documents)
+                    {
+                        if (doc.TryGetValue<bool>(
+                                nameof(LayoutTransaction.IsActive), out var isActive) &&
+                            !isActive)
+                            continue;
+                        transaction.Update(doc.Reference, new Dictionary<string, object>
+                        {
+                            { nameof(LayoutTransaction.IsActive), false }
+                        });
+                        result.Add(doc.GetValue<string>(nameof(LayoutTransaction.EmployeeCode)) ?? string.Empty);
+                    }
+                    return result;
+                });
+                releasedCodes.AddRange(codes);
+            }
+
+            InvalidateLayoutTransactionsCache();
+            return releasedCodes;
+        }
+
         public async Task<int> AssignTransactionSectionsAsync(
             IReadOnlyList<(string DocumentId, string Section)> assignments)
         {

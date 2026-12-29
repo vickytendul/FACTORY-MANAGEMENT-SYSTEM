@@ -809,6 +809,32 @@ namespace FactoryManagementSystem.Services.Layouts
             return codes;
         }
 
+        public async Task<List<string>> ReleaseActiveAllocationsForLayoutMastersAsync(
+            IEnumerable<int> layoutMasterIds)
+        {
+            var ids = layoutMasterIds.Where(id => id > 0).Distinct().ToArray();
+            if (ids.Length == 0) return new List<string>();
+
+            await using var conn = await _dataSource.OpenConnectionAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+            var codes = new List<string>();
+            await using (var cmd = new NpgsqlCommand("""
+                update public.layout_transactions set is_active = false
+                where is_active and layout_master_id = any(@ids)
+                returning employee_code
+                """, conn, tx))
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("ids", ids));
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    codes.Add(reader.IsDBNull(0) ? string.Empty : reader.GetString(0));
+            }
+
+            await tx.CommitAsync();
+            InvalidateLayoutTransactionsCache();
+            return codes;
+        }
+
         public async Task<int> AssignTransactionSectionsAsync(
             IReadOnlyList<(string DocumentId, string Section)> assignments)
         {

@@ -616,6 +616,77 @@ public class LineStrengthReportService
             .ToList();
     }
 
+    /// The Home Screen's "Allocated Lines" cards, whole.
+    ///
+    /// GetAllocationSummaryAsync below says who the layout puts on the
+    /// line. This says who is actually standing there today, and what the
+    /// line has made so far - neither of which can be stored alongside
+    /// the layout, because absence changes every time a cover is recorded
+    /// and the output climbs all day, while the layout only changes when
+    /// somebody edits it.
+    public async Task<List<LineAllocationSummaryDto>> GetAllocatedLinesAsync()
+    {
+        var onPaper = await GetAllocationSummaryAsync();
+        var absence = await GetAbsenceAdjustmentAsync();
+        var production = await _productionLines.GetProductionAsync(DateTime.Today);
+
+        return onPaper
+            .Select(row =>
+            {
+                var adjustment = absence.GetValueOrDefault(row.LineId);
+                var made = production.TryGetValue(row.LineId, out var p) ? p : default;
+
+                // All three come off the allocation on paper, and no two
+                // can name the same person - see GetAbsenceAdjustmentAsync,
+                // which counts each allocated operator once.
+                var manned = row.AllocatedCount
+                    - adjustment.AbsentUncovered
+                    - adjustment.LentOut
+                    - adjustment.Moved;
+                if (manned < 0) manned = 0;
+
+                // The same arithmetic for the checkers, helpers, line
+                // leaders, QC and IE. Six of Line 23's eleven were lent
+                // out to four other lines and three more were away with
+                // nobody covering them, and the card read 11 of 11.
+                var othersManned = row.OthersAllocatedCount
+                    - adjustment.OthersAbsentUncovered
+                    - adjustment.OthersLentOut
+                    - adjustment.OthersMoved;
+                if (othersManned < 0) othersManned = 0;
+
+                var (percentage, status) =
+                    ComputePercentageAndStatus(row.RequiredCount, manned);
+
+                return new LineAllocationSummaryDto
+                {
+                    LineId = row.LineId,
+                    LineName = row.LineName,
+                    CCId = row.CCId,
+                    CCNo = row.CCNo,
+                    LayoutNo = row.LayoutNo,
+                    RequiredCount = row.RequiredCount,
+                    AllocatedCount = manned,
+                    AllocatedOnPaperCount = row.AllocatedCount,
+                    OthersRequiredCount = row.OthersRequiredCount,
+                    OthersAllocatedCount = othersManned,
+                    OthersAllocatedOnPaperCount = row.OthersAllocatedCount,
+                    // Both tables in the note under them, so the small
+                    // print accounts for both figures it sits beneath.
+                    AbsentUncoveredCount =
+                        adjustment.AbsentUncovered + adjustment.OthersAbsentUncovered,
+                    CoveredCount = adjustment.Covered + adjustment.OthersCovered,
+                    LentOutCount = adjustment.LentOut + adjustment.OthersLentOut,
+                    MovedCount = adjustment.Moved + adjustment.OthersMoved,
+                    Output = made.Output,
+                    Rejects = made.Rejects,
+                    Percentage = percentage,
+                    Status = status
+                };
+            })
+            .ToList();
+    }
+
     public async Task<List<LineAllocationSummaryDto>> GetAllocationSummaryAsync()
     {
         var lines = await ResolveLinesAsync();

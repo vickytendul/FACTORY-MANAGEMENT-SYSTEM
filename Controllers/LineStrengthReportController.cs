@@ -107,7 +107,7 @@ public class LineStrengthReportController : ControllerBase
     {
         try
         {
-            var result = await _reportService.GetAllocationSummaryAsync();
+            var result = await _reportService.GetAllocatedLinesAsync();
             return Ok(result);
         }
         catch (Exception ex)

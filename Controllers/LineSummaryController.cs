@@ -1413,14 +1413,19 @@ namespace FactoryManagementSystem.Controllers
             // out of its strength and counted apart - the report puts them
             // with the people off the lines, which is where the floor says
             // they belong.
+            // Which section is which trade is [LayoutSections.TradeOf]'s
+            // to say, and only the counting is here. The words were
+            // written out in three places and the drill-down would have
+            // been a fourth; one of them reading CHECKERS differently
+            // from the rest is a figure and a list that disagree.
             bool Trade(string? section)
             {
-                switch ((section ?? string.Empty).Trim().ToUpperInvariant())
+                switch (LayoutSections.TradeOf(section))
                 {
-                    case "PACKING HELPER": packerPresent++; break;
-                    case "CHECKERS": checkerPresent++; break;
-                    case "SEWING HELPER": helperPresent++; break;
-                    case "LINE LEADER": leaderPresent++; break;
+                    case "PACKER": packerPresent++; break;
+                    case "CHECKER": checkerPresent++; break;
+                    case "HELPER": helperPresent++; break;
+                    case "LL": leaderPresent++; break;
                     default: return false;
                 }
                 othersPresent++;
@@ -2036,7 +2041,28 @@ namespace FactoryManagementSystem.Controllers
             int UnknownDays,
             int LentOutDays,
             int DaysOnLine,
-            bool Estimated);
+            bool Estimated)
+        {
+            /// Which of the sheet's strength columns holds this person.
+            ///
+            /// The sheet splits the strength group into the four support
+            /// trades and a remainder, and a drill-down that could only
+            /// say TAILOR or OTHERS could not open those columns. Worked
+            /// out here, off the same [LayoutSections.TradeOf] the
+            /// counting above uses, rather than by the caller reading the
+            /// section itself - the client having its own copy of which
+            /// section is which trade is how a column's list comes to
+            /// disagree with the column.
+            ///
+            /// UNALLOCATED is not an absence of an answer. It is a person
+            /// allocated to a line and working it in no trade the sheet
+            /// counts, which is why the strength leaves them out and the
+            /// off-the-lines row picks them up.
+            public string Trade => IsTailor
+                ? "TAILOR"
+                : Services.Layouts.LayoutSections.TradeOf(Section)
+                    ?? "UNALLOCATED";
+        }
 
         /// [AggregateLineOverDaysAsync]'s walk, keeping the people instead
         /// of adding them up. Every branch below has its counterpart there;

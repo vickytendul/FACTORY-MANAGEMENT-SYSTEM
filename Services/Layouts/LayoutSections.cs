@@ -32,6 +32,33 @@ namespace FactoryManagementSystem.Services.Layouts
 
         private static string Norm(string? s) => (s ?? string.Empty).Trim().ToUpperInvariant();
 
+        /// Which of the line's counted trades a layout section is, or
+        /// null where it is none of them.
+        ///
+        /// Null is not "no answer": it is everybody allocated to a line
+        /// and working it in no trade the sheet counts - a QC, an IE,
+        /// anyone filed under the catch-all. The sheet gives them a
+        /// column of their own rather than losing them, so the row adds
+        /// up by eye.
+        ///
+        /// MAIN and SUPER TEAM are absent on purpose. Whether somebody
+        /// is a tailor is not settled by the section alone - a cover on
+        /// a main station may be filed anywhere - so that question has
+        /// its own test and this one answers only the other four.
+        ///
+        /// The words live here, and not in the switch that counts them
+        /// or in the projection that lists them, so a figure and the
+        /// list behind it cannot come to disagree about what a CHECKERS
+        /// section means.
+        public static string? TradeOf(string? section) => Norm(section) switch
+        {
+            "PACKING HELPER" => "PACKER",
+            "CHECKERS" => "CHECKER",
+            "SEWING HELPER" => "HELPER",
+            "LINE LEADER" => "LL",
+            _ => null,
+        };
+
         public static bool IsMain(string? section) => Norm(section) == Main;
 
         /// Everything the OTHERS table holds: the named support sections,

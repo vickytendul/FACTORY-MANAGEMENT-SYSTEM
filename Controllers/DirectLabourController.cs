@@ -245,14 +245,54 @@ namespace FactoryManagementSystem.Controllers
         /// That is the right way round here: the layout is the
         /// factory's own list, and somebody missing from it is a
         /// question for the layout, not a figure to invent.
-        [Authorize]
-        [HttpGet("summary")]
-        public async Task<IActionResult> Summary(
-            DateTime? fromDate, DateTime? toDate)
+        /// One person this block counted, on one day.
+        ///
+        /// Person-days: somebody present on three days of a range is
+        /// three of these, which is what every figure here is made of.
+        private sealed record Counted(
+            DateTime Day,
+            string Code,
+            string Name,
+            string Designation,
+            /// The row they are printed on.
+            string Department,
+            /// Which breakdown column holds them - TAILOR, CHECKER or
+            /// HELPER - or null for the remainder the sheet prints as
+            /// UNALLOCATED. Off the designation, through [Trade].
+            string? Trade,
+            /// Whether they are in the row's TAILOR figure. A different
+            /// rule from [Trade] - payroll's own category, the one the
+            /// line rows use - and deliberately false for somebody no
+            /// layout places, who belongs in the remainder.
+            bool Tailor,
+            /// A department layout put them somewhere, or nobody did.
+            bool Placed,
+            /// Printed on the TRAINING row beside the block.
+            bool Training);
+
+        /// Everything both endpoints are built from, or why neither can
+        /// be answered.
+        private sealed record Gathered(
+            string? Message,
+            List<Counted> People,
+            int OnLinePresent,
+            int Days)
         {
-            var from = (fromDate ?? DateTime.Now).Date;
-            var to = (toDate ?? fromDate ?? DateTime.Now).Date;
-            if (to < from) (from, to) = (to, from);
+            public bool Ok => Message == null;
+        }
+
+        /// The one pass over the day's people.
+        ///
+        /// Counting and listing are the same pass over the same people
+        /// - [Summary] adds these up and [People] prints them - so the
+        /// list behind a figure can never be longer or shorter than the
+        /// figure that opened it. Two routines deciding separately who
+        /// is in a department is exactly how a drill-down comes to
+        /// disagree with the number it was opened from, and the floor
+        /// then trusts neither.
+        private async Task<Gathered> GatherAsync(DateTime from, DateTime to)
+        {
+            var counted = new List<Counted>();
 
             // The roster for the range: who exists and what payroll
             // files them under. Department membership does not change
@@ -283,12 +323,8 @@ namespace FactoryManagementSystem.Controllers
                 // A layout that cannot be read would make every line
                 // operator look indirect, which is a far worse answer
                 // than none. Said in the response.
-                return Ok(new
-                {
-                    success = false,
-                    message = "The line layout could not be read, so "
-                        + "the direct block cannot be told apart from the lines.",
-                });
+                return new Gathered("The line layout could not be read, so "
+                        + "the direct block cannot be told apart from the lines.", counted, 0, 0);
             }
 
             // An empty layout is unreadable too, however quietly it came
@@ -305,12 +341,8 @@ namespace FactoryManagementSystem.Controllers
             // sheet that says it cannot answer.
             if (onLine.Count == 0)
             {
-                return Ok(new
-                {
-                    success = false,
-                    message = "The line layout came back empty, so the "
-                        + "direct block cannot be told apart from the lines.",
-                });
+                return new Gathered("The line layout came back empty, so the "
+                        + "direct block cannot be told apart from the lines.", counted, 0, 0);
             }
 
             // Who is laid out in which department, by employee code.
@@ -327,12 +359,8 @@ namespace FactoryManagementSystem.Controllers
             // the list the strength summary already reads.
             if (_departments == null)
             {
-                return Ok(new
-                {
-                    success = false,
-                    message = "The department layouts are not available, so "
-                        + "the direct block cannot be counted.",
-                });
+                return new Gathered("The department layouts are not available, so "
+                        + "the direct block cannot be counted.", counted, 0, 0);
             }
 
             Dictionary<string, (string Department, string WorkDetail)> placements;
@@ -342,12 +370,8 @@ namespace FactoryManagementSystem.Controllers
             }
             catch
             {
-                return Ok(new
-                {
-                    success = false,
-                    message = "The department layouts could not be read, so "
-                        + "the direct block cannot be counted.",
-                });
+                return new Gathered("The department layouts could not be read, so "
+                        + "the direct block cannot be counted.", counted, 0, 0);
             }
 
             // Payroll still answers one question: what somebody is,
@@ -363,24 +387,6 @@ namespace FactoryManagementSystem.Controllers
                 if (code.Length > 0) byCode[code] = employee;
             }
 
-            // Per department: person-days, and the same tailor split
-            // every other headcount on the sheet uses.
-            var present = new Dictionary<string, (string Label, int Total, int Tailors)>(
-                StringComparer.OrdinalIgnoreCase);
-
-            // And within each department, how many tailors, checkers
-            // and helpers.
-            //
-            // Those three and nothing else - see [Trade]. The tailor
-            // column says how many tailors are off the lines; it does
-            // not say what the other nine in cutting are, and "others"
-            // is not an answer anybody can act on. These are a subset
-            // of the department's people, not a breakdown of them: a
-            // department of seventeen may have eleven here and six
-            // drivers and clerks who are not worth naming.
-            var roles = new Dictionary<string, Dictionary<string, int>>(
-                StringComparer.OrdinalIgnoreCase);
-            var people = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var days = 0;
 
             // Everybody on a line who came in, counted here too.
@@ -392,13 +398,6 @@ namespace FactoryManagementSystem.Controllers
             // how three hundred and forty-eight people went missing
             // without anybody noticing for two days.
             var onLinePresent = 0;
-
-            // The training department, counted here and reported on its
-            // own - see [TrainingDepartments].
-            var trainingPresent = 0;
-            var trainingTailors = 0;
-            var trainingRoles = new Dictionary<string, int>(
-                StringComparer.OrdinalIgnoreCase);
 
             for (var day = from; day <= to; day = day.AddDays(1))
             {
@@ -486,20 +485,17 @@ namespace FactoryManagementSystem.Controllers
                     // the department, not a selection from it.
                     if (TrainingDepartments.Contains(label))
                     {
-                        trainingPresent++;
-                        if (isTailor) trainingTailors++;
                         // Broken down by trade like every other row, so
                         // the TRAINING line adds up the same way. Today
                         // the department holds five tailors and three
                         // people the trades do not name, and reporting
                         // only the tailors left a row of five against a
                         // total of eight with nothing to explain it.
-                        var trainingTrade = Trade(employee?.DesignationName);
-                        if (trainingTrade != null)
-                        {
-                            trainingRoles[trainingTrade] =
-                                trainingRoles.GetValueOrDefault(trainingTrade) + 1;
-                        }
+                        counted.Add(new Counted(
+                            day, code, employee?.Name ?? string.Empty,
+                            employee?.DesignationName ?? string.Empty,
+                            label, Trade(employee?.DesignationName),
+                            isTailor, Placed: true, Training: true));
                         continue;
                     }
 
@@ -515,25 +511,11 @@ namespace FactoryManagementSystem.Controllers
 
                     if (!isTailor && TailorsOnly.Contains(label)) continue;
 
-                    present.TryGetValue(label, out var row);
-                    present[label] = (
-                        label,
-                        row.Total + 1,
-                        row.Tailors + (isTailor ? 1 : 0));
-
-                    var trade = Trade(employee?.DesignationName);
-                    if (trade != null)
-                    {
-                        if (!roles.TryGetValue(label, out var within))
-                        {
-                            within = new Dictionary<string, int>(
-                                StringComparer.OrdinalIgnoreCase);
-                            roles[label] = within;
-                        }
-                        within[trade] = within.GetValueOrDefault(trade) + 1;
-                    }
-
-                    people.Add(code);
+                    counted.Add(new Counted(
+                        day, code, employee?.Name ?? string.Empty,
+                        employee?.DesignationName ?? string.Empty,
+                        label, Trade(employee?.DesignationName),
+                        isTailor, Placed: true, Training: false));
                 }
 
                 // The people nobody has placed anywhere.
@@ -592,17 +574,18 @@ namespace FactoryManagementSystem.Controllers
                     if (NotCounted.Contains(label)) continue;
                     if (!isTailor && TailorsOnly.Contains(label)) continue;
 
-                    present.TryGetValue(label, out var row);
-                    present[label] = (
+                    counted.Add(new Counted(
+                        day, code, employee.Name ?? string.Empty,
+                        employee.DesignationName ?? string.Empty,
                         label,
-                        row.Total + 1,
-                        // Not in the tailor count either. One person,
-                        // one place: a figure that said tailor here and
-                        // unallocated beside it would be two answers to
-                        // the same question on one row.
-                        row.Tailors);
-
-                    people.Add(code);
+                        // No trade and not in the tailor figure. One
+                        // person, one place: a figure that said tailor
+                        // here and unallocated beside it would be two
+                        // answers to the same question on one row. The
+                        // null trade is what lands them in the row's
+                        // remainder, with no arithmetic to maintain.
+                        Trade: null, Tailor: false,
+                        Placed: false, Training: false));
                 }
 
                 // Today's cover rows are today's. Left in, a person who
@@ -612,32 +595,55 @@ namespace FactoryManagementSystem.Controllers
                 foreach (var cover in coveringToday) onLine.Remove(cover);
             }
 
-            var rows = present.Values
-                .OrderByDescending(r => r.Total)
-                .ThenBy(r => r.Label, StringComparer.OrdinalIgnoreCase)
-                .Select(r => new
+            return new Gathered(null, counted, onLinePresent, days);
+        }
+
+        /// The direct block over a range, by department: everybody who came
+        /// in and did not stand on a sewing line.
+        ///
+        /// Counted from the department layouts and from payroll's own
+        /// roster for the people no layout places. Not by subtracting
+        /// the lines from payroll, which was tried first and was wrong
+        /// by three hundred and forty-eight people - see the roster
+        /// comment in [GatherAsync] for why.
+        [Authorize]
+        [HttpGet("summary")]
+        public async Task<IActionResult> Summary(
+            DateTime? fromDate, DateTime? toDate)
+        {
+            var from = (fromDate ?? DateTime.Now).Date;
+            var to = (toDate ?? fromDate ?? DateTime.Now).Date;
+            if (to < from) (from, to) = (to, from);
+
+            var gathered = await GatherAsync(from, to);
+            if (!gathered.Ok)
+                return Ok(new { success = false, message = gathered.Message });
+
+            var days = gathered.Days;
+            var onLinePresent = gathered.OnLinePresent;
+            var block = gathered.People.Where(p => !p.Training).ToList();
+            var trainees = gathered.People.Where(p => p.Training).ToList();
+
+            var rows = block
+                .GroupBy(p => p.Department, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
                 {
-                    department = r.Label,
+                    department = g.Key,
                     // Person-days over a range, people over one day -
                     // the same thing the factory row's manpower is, and
                     // divided by the same working minutes.
-                    present = r.Total,
-                    tailors = r.Tailors,
-                    others = r.Total - r.Tailors,
-                    availableMinutes = (double)r.Total * WorkingMinutesPerDay,
+                    present = g.Count(),
+                    tailors = g.Count(p => p.Tailor),
+                    others = g.Count(p => !p.Tailor),
+                    availableMinutes = (double)g.Count() * WorkingMinutesPerDay,
                     // Always tailor, checker, helper in that order, so
                     // the same trade sits in the same place down the
                     // column and a row with no tailors reads as one at
                     // a glance. Ordered by count instead, a reader has
                     // to parse every row to find the tailors.
                     roles = TradeOrder
-                        .Where(t => roles.GetValueOrDefault(r.Label)
-                            ?.ContainsKey(t) == true)
-                        .Select(t => new
-                        {
-                            role = t,
-                            present = roles[r.Label][t],
-                        })
+                        .Where(t => g.Any(p => p.Trade == t))
+                        .Select(t => new { role = t, present = g.Count(p => p.Trade == t) })
                         .ToList(),
                     // Everybody in the row that the three trades do not
                     // name. A LINE QC is not a CHECKER and a LINE
@@ -649,17 +655,15 @@ namespace FactoryManagementSystem.Controllers
                     // that does not work. The people were always there
                     // and always counted; this is the column that says
                     // where they went, so the row adds up by eye.
-                    //
-                    // Not another trade. It is the remainder, worked
-                    // out from the figures beside it rather than
-                    // counted separately, so it cannot drift from them.
-                    unallocated = r.Total - TradeOrder.Sum(t =>
-                        roles.GetValueOrDefault(r.Label)
-                            ?.GetValueOrDefault(t) ?? 0),
+                    unallocated = g.Count(p => p.Trade == null),
                 })
+                .OrderByDescending(r => r.present)
+                .ThenBy(r => r.department, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             var total = rows.Sum(r => r.present);
+            var trainingPresent = trainees.Count;
+            var trainingTailors = trainees.Count(p => p.Tailor);
 
             return Ok(new
             {
@@ -668,7 +672,10 @@ namespace FactoryManagementSystem.Controllers
                 toDate = to.ToString("yyyy-MM-dd"),
                 days,
                 // How many different people, as against person-days.
-                headcount = people.Count,
+                headcount = block
+                    .Select(p => p.Code)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count(),
                 present = total,
                 tailors = rows.Sum(r => r.tailors),
                 others = rows.Sum(r => r.others),
@@ -684,7 +691,7 @@ namespace FactoryManagementSystem.Controllers
                 // Beside the block, never inside it: not in [rows], not
                 // in [present], not in [availableMinutes]. The sheet
                 // prints it as a row of its own under the off-the-lines
-                // row and adds it to nothing - see [TrainingDepartments].
+                // row - see [TrainingDepartments].
                 training = new
                 {
                     present = trainingPresent,
@@ -696,12 +703,117 @@ namespace FactoryManagementSystem.Controllers
                     // can print the TRAINING line through the same
                     // columns and have it come to its own total.
                     roles = TradeOrder
-                        .Where(t => trainingRoles.ContainsKey(t))
-                        .Select(t => new { role = t, present = trainingRoles[t] })
+                        .Where(t => trainees.Any(p => p.Trade == t))
+                        .Select(t => new
+                        {
+                            role = t,
+                            present = trainees.Count(p => p.Trade == t),
+                        })
                         .ToList(),
-                    unallocated = trainingPresent
-                        - TradeOrder.Sum(t => trainingRoles.GetValueOrDefault(t)),
+                    unallocated = trainees.Count(p => p.Trade == null),
                 },
+            });
+        }
+
+        /// The people behind one figure in the direct block.
+        ///
+        /// The block says how many; this says who, which is the one
+        /// question a headcount always provokes - and the question the
+        /// floor has to answer before it can do anything about an
+        /// UNALLOCATED of twenty-one.
+        ///
+        /// Built from the same [GatherAsync] pass [Summary] counts, and
+        /// filtered rather than recounted, so the list that opens can
+        /// never be longer or shorter than the number that opened it.
+        ///
+        /// [department] is a row's name, or empty for the whole block.
+        /// [column] is which cell was tapped.
+        [Authorize]
+        [HttpGet("people")]
+        public async Task<IActionResult> People(
+            string? department, string? column,
+            DateTime? fromDate, DateTime? toDate)
+        {
+            var from = (fromDate ?? DateTime.Now).Date;
+            var to = (toDate ?? fromDate ?? DateTime.Now).Date;
+            if (to < from) (from, to) = (to, from);
+
+            var gathered = await GatherAsync(from, to);
+            if (!gathered.Ok)
+                return Ok(new { success = false, message = gathered.Message });
+
+            var want = (column ?? "total").Trim().ToUpperInvariant();
+            var where = (department ?? string.Empty).Trim();
+
+            // TRAINING is a row of the sheet like any other here, so it
+            // opens the same way - and because it is gathered apart, it
+            // is the one name that selects on the flag rather than on
+            // the department.
+            var training = TrainingDepartments.Contains(where)
+                || where.Equals("TRAINING", StringComparison.OrdinalIgnoreCase);
+
+            var people = gathered.People.Where(p => p.Training == training);
+            if (where.Length > 0 && !training)
+            {
+                people = people.Where(p =>
+                    p.Department.Equals(where, StringComparison.OrdinalIgnoreCase));
+            }
+
+            // TAILOR reads the payroll category and the other three read
+            // the designation, because that is what the cells above them
+            // count - see [Counted.Tailor]. Asking one rule to serve
+            // both would make this list disagree with its own figure,
+            // which is the only thing a drill-down must never do.
+            people = want switch
+            {
+                "TAILOR" => people.Where(p => p.Tailor),
+                "CHECKER" => people.Where(p => p.Trade == "CHECKER"),
+                "HELPER" => people.Where(p => p.Trade == "HELPER"),
+                "UNALLOCATED" => people.Where(p => p.Trade == null),
+                "OTHERS" => people.Where(p => !p.Tailor),
+                _ => people,
+            };
+
+            // One row per person, not per person-day: over a week the
+            // figure is person-days and the list is still people, and
+            // saying so beats printing somebody five times.
+            var list = people
+                .GroupBy(p => p.Code, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
+                {
+                    code = g.Key,
+                    name = g.First().Name,
+                    department = g.First().Department,
+                    designation = g.First().Designation,
+                    // The column this person is printed in, so a list of
+                    // a whole row says where each of them sits.
+                    trade = g.First().Trade ?? "UNALLOCATED",
+                    // Whether a layout put them where they are. The
+                    // floor's next question about an unallocated person
+                    // is always "who has them?", and "nobody" is the
+                    // answer that needs acting on this morning.
+                    placed = g.First().Placed,
+                    days = g.Count(),
+                })
+                .OrderBy(p => p.department, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(p => p.name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return Ok(new
+            {
+                success = true,
+                fromDate = from.ToString("yyyy-MM-dd"),
+                toDate = to.ToString("yyyy-MM-dd"),
+                days = gathered.Days,
+                department = where.Length == 0 ? "OFF THE LINES" : where,
+                column = want,
+                // Person-days, the same thing the cell printed, beside
+                // the headcount the list actually shows. Equal on a
+                // single day; different over a range, and a reader who
+                // can see both is not left wondering which is wrong.
+                count = list.Sum(p => p.days),
+                headcount = list.Count,
+                people = list,
             });
         }
     }

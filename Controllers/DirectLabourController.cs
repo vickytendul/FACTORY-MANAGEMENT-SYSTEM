@@ -172,13 +172,17 @@ namespace FactoryManagementSystem.Controllers
         /// percentage on the sheet are untouched by this.
         private const string StaffPrefix = "GUA";
 
-        /// The row a tailor in no layout at all is counted on.
+        /// The row somebody in no layout at all is counted on when
+        /// payroll files them under TAILOR.
         ///
-        /// Payroll files these people under a department called TAILOR,
-        /// which is a trade and not a place - this factory has no such
-        /// department and no layout has ever put anybody in one. They
-        /// are sewing people waiting to be given a line, so the sewing
-        /// row is where the floor looks for them.
+        /// TAILOR is a trade and not a place: this factory has no such
+        /// department and no layout has ever put anybody in one, yet
+        /// 526 of the 733 on the roster are filed under it. They are
+        /// sewing people waiting to be given a line, so the sewing row
+        /// is where the floor looks for them.
+        ///
+        /// Every other department name payroll uses is a real one and
+        /// is taken as written.
         private const string UnplacedSewingRow = "SEWING";
 
         /// On the roster and already gone.
@@ -431,31 +435,33 @@ namespace FactoryManagementSystem.Controllers
                     people.Add(code);
                 }
 
-                // The tailors nobody has placed anywhere.
+                // The people nobody has placed anywhere.
                 //
-                // Not on a line, not on a department work detail, and
-                // present. The Strength Summary calls them BAL TO ALL
-                // and shows them on a card of their own; this block had
+                // Not on a sewing line, not on a department work detail,
+                // and present. The Strength Summary calls them BAL TO
+                // ALL and gives them a card of their own; this block had
                 // no column for them at all, so they were simply absent
                 // from a sheet whose last three rows are meant to
                 // account for everybody who came in. Sixteen people on
-                // 30 December, three of them tailors.
+                // 30 December: three tailors, twelve in quality and an
+                // industrial engineer.
                 //
-                // Counted as UNALLOCATED and not as TAILOR, which is
-                // what the factory asked for and is also the honest
-                // answer: the tailor column says how many tailors are
-                // off the lines and available, and these are people
-                // whose whereabouts nobody has recorded. They land in
-                // the remainder by being given no trade at all, so the
-                // row's own arithmetic places them with nothing here
-                // having to know about the remainder.
+                // Counted as UNALLOCATED, whatever their trade. The
+                // trade columns say what a line can call on - so many
+                // tailors, so many checkers - and nobody can call on
+                // somebody whose whereabouts have not been recorded.
+                // They are given no trade at all, so the row's existing
+                // remainder picks them up and no arithmetic here has to
+                // know about the remainder to keep it right.
                 //
-                // The count falls through the morning as they are
+                // Written as the one rule rather than as the two cases
+                // the factory asked for, a fortnight apart. The cases
+                // were the same rule both times, and a third group
+                // filed under a fourth department would otherwise go
+                // missing in the same silence as these did.
+                //
+                // The count falls through the morning as people are
                 // allocated, which is the point of printing it.
-                //
-                // Only the people, never the department: payroll's
-                // TAILOR is a trade, so the row is named above rather
-                // than read off the roster - see [UnplacedSewingRow].
                 foreach (var (code, employee) in byCode)
                 {
                     if (onLine.Contains(code)) continue;
@@ -467,24 +473,33 @@ namespace FactoryManagementSystem.Controllers
                     if (!codes.TryGetValue(code, out var payrollCode)) continue;
                     if (!CompanyAttendanceService.IsPresent(payrollCode)) continue;
 
-                    // Tailors only, for now. The other thirteen are
-                    // twelve in quality and an industrial engineer; the
-                    // engineer's department is one this block does not
-                    // count either way, and the twelve are a question
-                    // the factory has not been asked yet.
-                    if (SummaryService.CategoryFor(
-                            employee.DeptName, employee.DesignationName) != "Tailor")
-                        continue;
+                    // Payroll's own department, except where it is not a
+                    // department: 526 of the 733 on the roster are filed
+                    // under TAILOR, which is a trade and a place this
+                    // factory does not have - see [UnplacedSewingRow].
+                    var label = Label(employee.DeptName);
+                    if (label.Equals("TAILOR", StringComparison.OrdinalIgnoreCase))
+                        label = UnplacedSewingRow;
 
-                    present.TryGetValue(UnplacedSewingRow, out var sewing);
-                    present[UnplacedSewingRow] = (
-                        UnplacedSewingRow,
-                        sewing.Total + 1,
+                    // The same rules the placed people go through, so a
+                    // department the block does not count does not get a
+                    // row through this door either. TRAINING is not
+                    // tested: payroll has no such department, and
+                    // trainees reach this block through a work detail.
+                    var isTailor = SummaryService.CategoryFor(
+                        employee.DeptName, employee.DesignationName) == "Tailor";
+                    if (NotCounted.Contains(label)) continue;
+                    if (!isTailor && TailorsOnly.Contains(label)) continue;
+
+                    present.TryGetValue(label, out var row);
+                    present[label] = (
+                        label,
+                        row.Total + 1,
                         // Not in the tailor count either. One person,
                         // one place: a figure that said tailor here and
                         // unallocated beside it would be two answers to
                         // the same question on one row.
-                        sewing.Tailors);
+                        row.Tailors);
 
                     people.Add(code);
                 }

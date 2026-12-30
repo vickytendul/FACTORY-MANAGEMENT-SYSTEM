@@ -168,9 +168,16 @@ namespace FactoryManagementSystem.Controllers
         ///
         /// The upskilling row beside it holds the ones who have been set
         /// up on an operation - a subset of these, shown again with
-        /// their output against their own target. Neither row is in any
-        /// total, so the overlap costs no arithmetic; it is two views of
-        /// one department, which is what the factory asked for.
+        /// their output against their own target. Two views of one
+        /// department, which is what the factory asked for.
+        ///
+        /// The overlap used to cost nothing, both rows being outside
+        /// every total. Training is inside UNIT II now, so it costs
+        /// something: upskilling's people and their minutes are already
+        /// counted there, and the sheet prints that row's minutes as a
+        /// dash rather than print the same day's work twice under two
+        /// headings. Its output stays - that is the one thing training
+        /// does not say, and it is counted nowhere else.
         private static readonly HashSet<string> TrainingDepartments =
             new(StringComparer.OrdinalIgnoreCase)
             {

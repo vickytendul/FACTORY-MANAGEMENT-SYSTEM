@@ -1,6 +1,7 @@
 using FactoryManagementSystem.Entities;
 using FactoryManagementSystem.Services;
 using FactoryManagementSystem.Services.Departments;
+using FactoryManagementSystem.Services.Layouts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -37,7 +38,25 @@ namespace FactoryManagementSystem.Controllers
     {
         private readonly CompanyApiClient _companyApi;
         private readonly CompanyAttendanceService _attendance;
-        private readonly FirestoreService _firestore;
+
+        /// The line layouts, through whichever store this deployment
+        /// reads - NOT FirestoreService, which this controller used to
+        /// ask directly.
+        ///
+        /// Render reads Supabase, and has for weeks. Firestore answered
+        /// that call with a stale set, which cost nothing while the
+        /// only thing [onLine] did was keep somebody out of a
+        /// department row they were never in. The moment it also
+        /// decided who counted as placed nowhere, every operator
+        /// Firestore had forgotten became an unplaced person: the
+        /// off-the-lines block read 390 against a true 39 and UNIT II
+        /// came to 826 on a day 567 people came in.
+        ///
+        /// Everything else that reads the layouts goes through this
+        /// interface - the Strength Summary, the line rows, the OWE
+        /// figures. This was the one caller that did not, which is
+        /// exactly why its answer could drift from theirs unnoticed.
+        private readonly ILayoutRepository _layouts;
         private readonly DepartmentLayoutRepository? _departments;
 
         private const int CompCode = 17;
@@ -58,12 +77,12 @@ namespace FactoryManagementSystem.Controllers
         public DirectLabourController(
             CompanyApiClient companyApi,
             CompanyAttendanceService attendance,
-            FirestoreService firestore,
+            ILayoutRepository layouts,
             DepartmentLayoutRepository? departments = null)
         {
             _companyApi = companyApi;
             _attendance = attendance;
-            _firestore = firestore;
+            _layouts = layouts;
             _departments = departments;
         }
 
@@ -239,7 +258,7 @@ namespace FactoryManagementSystem.Controllers
             try
             {
                 foreach (var transaction in
-                    await _firestore.GetActiveLayoutTransactionsAsync())
+                    await _layouts.GetActiveLayoutTransactionsAsync())
                 {
                     if (!transaction.IsActive) continue;
                     var code = (transaction.EmployeeCode ?? string.Empty).Trim();
@@ -256,6 +275,28 @@ namespace FactoryManagementSystem.Controllers
                     success = false,
                     message = "The line layout could not be read, so "
                         + "the direct block cannot be told apart from the lines.",
+                });
+            }
+
+            // An empty layout is unreadable too, however quietly it came
+            // back. Four hundred people stand on the lines every morning,
+            // so nought is never the answer - it means the store this
+            // asked is not the store the floor writes to, which is
+            // exactly what happened when this controller asked Firestore
+            // while every other reader had moved to Supabase. Nothing
+            // threw, and the block counted all four hundred operators as
+            // people nobody had placed.
+            //
+            // Said out loud rather than returned as a figure, because a
+            // wrong headcount on a sheet the floor reads is worse than a
+            // sheet that says it cannot answer.
+            if (onLine.Count == 0)
+            {
+                return Ok(new
+                {
+                    success = false,
+                    message = "The line layout came back empty, so the "
+                        + "direct block cannot be told apart from the lines.",
                 });
             }
 

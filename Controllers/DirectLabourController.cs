@@ -788,6 +788,13 @@ namespace FactoryManagementSystem.Controllers
                     // The column this person is printed in, so a list of
                     // a whole row says where each of them sits.
                     trade = g.First().Trade ?? "UNALLOCATED",
+                    // Both rules, because they are two different rules
+                    // and the sheet uses both - see [Counted.Tailor].
+                    // Sent whatever was asked for, so a caller can fetch
+                    // the whole row once and move between its columns
+                    // without going back to the server and without
+                    // having to know either rule.
+                    tailor = g.First().Tailor,
                     // Whether a layout put them where they are. The
                     // floor's next question about an unallocated person
                     // is always "who has them?", and "nobody" is the

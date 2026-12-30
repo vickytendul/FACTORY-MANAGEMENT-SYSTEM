@@ -57,6 +57,17 @@ namespace FactoryManagementSystem.Controllers
         /// figures. This was the one caller that did not, which is
         /// exactly why its answer could drift from theirs unnoticed.
         private readonly ILayoutRepository _layouts;
+
+        /// The day's cover rows - who is standing in for somebody on a
+        /// line today.
+        ///
+        /// A line counts a person covering on it even when no layout
+        /// puts them there, which is right: their minutes were worked
+        /// on that line. This block has to know, or it counts the same
+        /// person again as somebody off the lines - which it did, for
+        /// two people on 30 December, until the unit total was asked to
+        /// tally and would not.
+        private readonly Services.Attendance.IAttendanceRepository? _marks;
         private readonly DepartmentLayoutRepository? _departments;
 
         private const int CompCode = 17;
@@ -78,11 +89,13 @@ namespace FactoryManagementSystem.Controllers
             CompanyApiClient companyApi,
             CompanyAttendanceService attendance,
             ILayoutRepository layouts,
+            Services.Attendance.IAttendanceRepository? marks = null,
             DepartmentLayoutRepository? departments = null)
         {
             _companyApi = companyApi;
             _attendance = attendance;
             _layouts = layouts;
+            _marks = marks;
             _departments = departments;
         }
 
@@ -393,6 +406,53 @@ namespace FactoryManagementSystem.Controllers
                 if (codes.Count == 0) continue;
                 days++;
 
+                // Who is covering on a line today.
+                //
+                // A line counts somebody standing in on it whether or
+                // not a layout puts them there - their minutes were
+                // worked on that line, which is the whole of what the
+                // lines' figures mean. So this block must not count
+                // them a second time as a person off the lines.
+                //
+                // It had been counting them: on 30 December a tailor in
+                // no layout at all and a trainee from TRAINING AND
+                // DEVELOPMENT were each on a line's cover rows and each
+                // also in this block, so the unit was two people over
+                // its own attendance. Neither was visible until the
+                // block began counting the unplaced and the unit began
+                // counting training - both of which only made an older
+                // gap show.
+                //
+                // Treated exactly like a layout row: added to [onLine],
+                // so every rule below that already asks "is this person
+                // on a line?" gets the right answer without being
+                // changed. Covering on a line somebody is already laid
+                // out on adds nothing - the set is a set.
+                var coveringToday = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                if (_marks != null)
+                {
+                    try
+                    {
+                        foreach (var mark in await _marks.GetForDateAsync(
+                            DateTime.SpecifyKind(day.Date, DateTimeKind.Utc)))
+                        {
+                            var cover = (mark.ReplacementEmployeeCode ?? string.Empty).Trim();
+                            if (cover.Length > 0 && onLine.Add(cover))
+                                coveringToday.Add(cover);
+                        }
+                    }
+                    catch
+                    {
+                        // One day's cover rows missing is a person or
+                        // two counted twice, which is wrong. The whole
+                        // block refusing to answer is wrong for
+                        // everybody. The lesser is taken, quietly,
+                        // because there is nothing the floor could do
+                        // about it either way.
+                    }
+                }
+
                 foreach (var code in onLine)
                 {
                     if (!codes.TryGetValue(code, out var lineCode)) continue;
@@ -544,6 +604,12 @@ namespace FactoryManagementSystem.Controllers
 
                     people.Add(code);
                 }
+
+                // Today's cover rows are today's. Left in, a person who
+                // stood in on Monday would read as being on a line all
+                // week, and a range would quietly lose them from this
+                // block on every day but the one they covered.
+                foreach (var cover in coveringToday) onLine.Remove(cover);
             }
 
             var rows = present.Values

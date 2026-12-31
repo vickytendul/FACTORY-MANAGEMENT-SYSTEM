@@ -401,6 +401,52 @@ namespace FactoryManagementSystem.Controllers
             public string MarkedBy { get; set; } = string.Empty;
         }
 
+        public sealed class DirectMarksRequest
+        {
+            public List<DirectMarkItem> Marks { get; set; } = new();
+            public string MarkedBy { get; set; } = string.Empty;
+        }
+
+        public sealed class DirectMarkItem
+        {
+            public string EmployeeCode { get; set; } = string.Empty;
+
+            /// "direct", "indirect", or empty to clear it.
+            public string Mark { get; set; } = string.Empty;
+        }
+
+        /// A page of marks at once.
+        ///
+        /// The screen saved on every tap and reloaded the whole
+        /// department after each, which flashed the list once per
+        /// person. It now collects what somebody tapped and sends it
+        /// here when they press save.
+        [HttpPost("direct-marks")]
+        public async Task<IActionResult> SetDirectMarks(
+            [FromBody] DirectMarksRequest request)
+        {
+            if (_marks == null)
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = "Direct marks need the Supabase store.",
+                });
+            }
+
+            try
+            {
+                await _marks.SetManyAsync(
+                    request.Marks.Select(m => (m.EmployeeCode, (string?)m.Mark)),
+                    request.MarkedBy);
+                return Ok(new { Success = true, Saved = request.Marks.Count });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+        }
+
         /// Says whether somebody belongs in the OWE report's off-the-
         /// lines block.
         ///

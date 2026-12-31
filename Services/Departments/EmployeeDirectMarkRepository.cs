@@ -102,5 +102,79 @@ namespace FactoryManagementSystem.Services.Departments
 
             _cache.Remove(CacheKey);
         }
+
+        /// Several at once, in one trip.
+        ///
+        /// The screen used to save on every tap and reload the whole
+        /// department after each one, so marking a department of
+        /// nineteen was nineteen saves and nineteen reloads, each one
+        /// flashing the list. The supervisor now taps their way down the
+        /// page and saves once.
+        ///
+        /// An empty mark clears that person, the same as [SetAsync], so
+        /// one call carries both the marking and the unmarking a person
+        /// did in the same sitting.
+        ///
+        /// All of it or none of it: a half-applied page would leave the
+        /// screen showing marks that are not stored, with nothing to say
+        /// which.
+        public async Task SetManyAsync(
+            IEnumerable<(string Code, string? Mark)> items, string by)
+        {
+            var clear = new List<string>();
+            var codes = new List<string>();
+            var marks = new List<string>();
+
+            foreach (var (rawCode, rawMark) in items)
+            {
+                var code = (rawCode ?? string.Empty).Trim();
+                if (code.Length == 0) continue;
+
+                var value = (rawMark ?? string.Empty).Trim().ToLowerInvariant();
+                if (value.Length == 0) { clear.Add(code); continue; }
+
+                if (value != Direct && value != Indirect)
+                    throw new ArgumentException(
+                        $"A mark is '{Direct}' or '{Indirect}', not '{rawMark}'.");
+
+                codes.Add(code);
+                marks.Add(value);
+            }
+
+            if (clear.Count == 0 && codes.Count == 0) return;
+
+            await using var conn = await _dataSource.OpenConnectionAsync();
+            await using var tx = await conn.BeginTransactionAsync();
+
+            if (clear.Count > 0)
+            {
+                await using var del = new NpgsqlCommand(
+                    "delete from public.employee_direct_marks "
+                    + "where employee_code = any(@c)", conn, tx);
+                del.Parameters.Add(new NpgsqlParameter("c", clear.ToArray()));
+                await del.ExecuteNonQueryAsync();
+            }
+
+            if (codes.Count > 0)
+            {
+                await using var cmd = new NpgsqlCommand("""
+                    insert into public.employee_direct_marks
+                        (employee_code, mark, marked_by, marked_at)
+                    select t.c, t.m, @by, now()
+                      from unnest(@codes::text[], @marks::text[]) as t(c, m)
+                    on conflict (employee_code) do update set
+                        mark = excluded.mark,
+                        marked_by = excluded.marked_by,
+                        marked_at = excluded.marked_at
+                    """, conn, tx);
+                cmd.Parameters.Add(new NpgsqlParameter("codes", codes.ToArray()));
+                cmd.Parameters.Add(new NpgsqlParameter("marks", marks.ToArray()));
+                cmd.Parameters.Add(new NpgsqlParameter("by", by ?? string.Empty));
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await tx.CommitAsync();
+            _cache.Remove(CacheKey);
+        }
     }
 }

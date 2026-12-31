@@ -15,10 +15,6 @@ namespace FactoryManagementSystem.Services.Attendance
         /// Attendance for one line/CC/date. Cached on the Firestore path.
         Task<List<AttendanceTransaction>> GetForLineDateAsync(int lineId, int ccId, DateTime utcDate);
 
-        /// The whole factory's attendance for one date. Cached on the
-        /// Firestore path.
-        Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate);
-
         /// Rows on ANY line for that date naming one of these employees as
         /// the replacement - who is standing in for somebody today.
         Task<List<AttendanceTransaction>> GetByReplacementCodesAsync(
@@ -51,7 +47,7 @@ namespace FactoryManagementSystem.Services.Attendance
         /// seventy-odd out of five hundred.
         ///
         /// It exists because both its callers had been asking for the
-        /// whole row. The Home Screen card called [GetForDateAsync] for
+        /// whole row. The Home Screen card read the whole day for
         /// today and the direct block called it once per day of its
         /// range: twenty-three columns of every attendance row, names
         /// and arrays included, uncached, to read four fields. A month

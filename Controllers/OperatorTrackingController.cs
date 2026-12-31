@@ -54,7 +54,14 @@ namespace FactoryManagementSystem.Controllers
                 // AttendanceTransactions is still read, but only for the one
                 // thing payroll does not know - who is covering for whom.
                 var payrollAttendance = await _companyAttendance.GetCodesForDateAsync(date);
-                var attendanceTransactions = await _attendance.GetForDateAsync(utcDate);
+
+                // The cover rows, which is all the comment above says
+                // this read is for. It had been asking for the whole
+                // day - twenty-three columns of every attendance row,
+                // uncached - to use two fields of the seventy-odd rows
+                // in five hundred that name a replacement.
+                var attendanceTransactions =
+                    await _attendance.GetCoverRowsForDatesAsync(new[] { utcDate });
 
                 // Build lookup by employee code
                 var layoutByEmployee = layoutTransactions
@@ -86,8 +93,13 @@ namespace FactoryManagementSystem.Controllers
                         AttendanceStatus = payrollAttendance.GetValueOrDefault(emp.EmployeeCode) is { Length: > 0 } code
                             ? code
                             : "-",
-                        ReplacementEmployeeCode = attendance?.ReplacementEmployeeCode,
-                        ReplacementEmployeeName = attendance?.ReplacementEmployeeName
+                        // Null where nobody is standing in, where before
+                        // an employee with an attendance row and no
+                        // cover came back as an empty string. The page
+                        // tests these for null, so that row drew an
+                        // empty cell instead of its fallback.
+                        ReplacementEmployeeCode = attendance?.ReplacementCode,
+                        ReplacementEmployeeName = attendance?.ReplacementName
                     };
                 }).OrderBy(x => x.EmployeeCode).ToList();
 

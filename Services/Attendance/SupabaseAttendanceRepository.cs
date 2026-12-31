@@ -236,9 +236,6 @@ namespace FactoryManagementSystem.Services.Attendance
             QueryAsync(Cols + " where line_id = @l and cc_id = @c and attendance_date = @d",
                 new NpgsqlParameter("l", lineId), new NpgsqlParameter("c", ccId), Ts("d", utcDate));
 
-        public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate) =>
-            QueryAsync(Cols + " where attendance_date = @d", Ts("d", utcDate));
-
         public async Task<List<CoverRow>> GetCoverRowsForDatesAsync(
             IEnumerable<DateTime> utcDates)
         {

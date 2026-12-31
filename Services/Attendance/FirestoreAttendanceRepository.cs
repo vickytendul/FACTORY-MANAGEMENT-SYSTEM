@@ -22,9 +22,6 @@ namespace FactoryManagementSystem.Services.Attendance
         public Task<List<AttendanceTransaction>> GetForLineDateAsync(int lineId, int ccId, DateTime utcDate)
             => _firestore.GetAttendanceForLineDateAsync(lineId, ccId, utcDate);
 
-        public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate)
-            => _firestore.GetAttendanceForDateAsync(utcDate);
-
         /// A day at a time, which is what Firestore offers. The saving
         /// this method exists for is a Postgres one - one statement for
         /// a range, five columns of it - and there is nothing here to

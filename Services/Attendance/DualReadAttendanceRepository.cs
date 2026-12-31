@@ -105,10 +105,6 @@ namespace FactoryManagementSystem.Services.Attendance
                 _firebase.GetForLineDateAsync(lineId, ccId, utcDate),
                 () => _supabase.GetForLineDateAsync(lineId, ccId, utcDate), Key, Print);
 
-        public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate) =>
-            CompareAsync($"GetForDate:{utcDate:yyyy-MM-dd}",
-                _firebase.GetForDateAsync(utcDate), () => _supabase.GetForDateAsync(utcDate), Key, Print);
-
         public Task<List<AttendanceTransaction>> GetByReplacementCodesAsync(
             DateTime utcDate, IEnumerable<string> replacementCodes)
         {

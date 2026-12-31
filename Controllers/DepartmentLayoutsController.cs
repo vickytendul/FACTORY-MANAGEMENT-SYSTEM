@@ -206,9 +206,21 @@ namespace FactoryManagementSystem.Controllers
 
                 // Held in memory and dropped on write, so a supervisor
                 // sees their own tap on the next load of the screen.
-                var marks = _marks == null
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    : await _marks.GetAllAsync();
+                //
+                // Best effort, for the reason the attendance read above
+                // gives: this screen's job is to show a department's
+                // layout, and it must open whether or not an extra
+                // beside the names can be read. It did not - the table
+                // had not been created yet, the read threw, and the
+                // whole screen came back "no layout" for a department
+                // whose own dropdown said 8 of 9 allocated.
+                var marks = new Dictionary<string, string>(
+                    StringComparer.OrdinalIgnoreCase);
+                if (_marks != null)
+                {
+                    try { marks = await _marks.GetAllAsync(); }
+                    catch { /* no switch on the rows, and the screen opens */ }
+                }
 
                 var rows = details.Select(d =>
                 {

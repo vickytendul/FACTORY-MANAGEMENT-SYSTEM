@@ -81,6 +81,16 @@ namespace FactoryManagementSystem.Controllers
         /// both cases the live layout answers, as it always did.
         private readonly Services.Layouts.LayoutHistoryRepository? _history;
 
+        /// Who the floor has said does not belong in this block.
+        ///
+        /// Everybody who came in and did not stand on a line is counted
+        /// here, which is what makes the unit's headcount tally and is
+        /// also why the GM is in it. The people who allocate mark the
+        /// exceptions on the Layout Allocation screen; nobody marked is
+        /// the block exactly as it read before any of this, so the
+        /// figures are right on the day it ships with nothing marked.
+        private readonly EmployeeDirectMarkRepository? _directMarks;
+
         /// Whether a day that was written down is used in place of the
         /// live layout. LayoutHistory:UsePastDays, default on.
         ///
@@ -114,8 +124,10 @@ namespace FactoryManagementSystem.Controllers
             Services.Attendance.IAttendanceRepository? marks = null,
             DepartmentLayoutRepository? departments = null,
             Services.Layouts.LayoutHistoryRepository? history = null,
-            IConfiguration? configuration = null)
+            IConfiguration? configuration = null,
+            EmployeeDirectMarkRepository? directMarks = null)
         {
+            _directMarks = directMarks;
             _companyApi = companyApi;
             _attendance = attendance;
             _layouts = layouts;
@@ -698,6 +710,38 @@ namespace FactoryManagementSystem.Controllers
                         Placed: false, Training: false));
                 }
 
+            }
+
+            // The people somebody has said do not belong here.
+            //
+            // Taken out once, at the end, rather than at each of the two
+            // places a person is added: both feed the same list, and a
+            // rule applied in two places is a rule that comes apart.
+            // [Summary] counts this list and [People] prints it, so one
+            // filter keeps the figure and the names behind it the same.
+            //
+            // A read that fails leaves everybody in, which is the block
+            // as it was before marking existed - the lesser wrong, and
+            // the one the floor can see.
+            if (_directMarks != null)
+            {
+                try
+                {
+                    var marks = await _directMarks.GetAllAsync();
+                    if (marks.Count > 0)
+                    {
+                        counted = counted
+                            .Where(p => !string.Equals(
+                                marks.GetValueOrDefault(p.Code),
+                                EmployeeDirectMarkRepository.Indirect,
+                                StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                    }
+                }
+                catch
+                {
+                    // Said above: everybody stays in.
+                }
             }
 
             return new Gathered(null, counted, onLinePresent, days);

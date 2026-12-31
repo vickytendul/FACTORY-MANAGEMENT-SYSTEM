@@ -38,18 +38,32 @@ namespace FactoryManagementSystem.Controllers
         /// and that sheet cannot come to disagree about who is in.
         private readonly CompanyAttendanceService _attendance;
 
+        /// Who has been marked as not belonging in the direct block.
+        ///
+        /// The OWE report's "off the lines" block counts everybody who
+        /// came in and did not stand on a sewing line, which is right
+        /// for the sum it has to make and wrong about the GM. Only the
+        /// people who allocate know which is which, and this screen is
+        /// where they already have the name in front of them.
+        ///
+        /// Null when Supabase is not configured: the switch simply does
+        /// not appear, and the block counts everybody as it always did.
+        private readonly EmployeeDirectMarkRepository? _marks;
+
         private const int CompCode = 17;
 
         public DepartmentLayoutsController(
             CompanyApiClient companyApiClient,
             DepartmentLayoutRepository departments,
             ILayoutRepository layouts,
-            CompanyAttendanceService attendance)
+            CompanyAttendanceService attendance,
+            EmployeeDirectMarkRepository? marks = null)
         {
             _companyApiClient = companyApiClient;
             _departments = departments;
             _layouts = layouts;
             _attendance = attendance;
+            _marks = marks;
         }
 
         /// Payroll's word for a day, in a word: Present, Absent, Leave,
@@ -190,6 +204,12 @@ namespace FactoryManagementSystem.Controllers
                 // attendance empty and the screen still opens.
                 var attendance = await _attendance.GetCodesForDateAsync(DateTime.Now.Date);
 
+                // Held in memory and dropped on write, so a supervisor
+                // sees their own tap on the next load of the screen.
+                var marks = _marks == null
+                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    : await _marks.GetAllAsync();
+
                 var rows = details.Select(d =>
                 {
                     allocations.TryGetValue(d.Id, out var allocation);
@@ -221,6 +241,16 @@ namespace FactoryManagementSystem.Controllers
                         onRoster = employee is not null,
                         allocatedOn = allocation?.AllocatedOn,
                         allocatedBy = allocation?.AllocatedBy ?? string.Empty,
+                        // "direct", "indirect", or empty for nobody
+                        // having said. Empty is counted in the off-the-
+                        // lines block, the same as "direct" - the mark
+                        // exists to take somebody OUT of it, and the
+                        // explicit "direct" is there so a supervisor can
+                        // record that they looked and meant to leave
+                        // them in.
+                        directMark = code.Length == 0
+                            ? string.Empty
+                            : marks.GetValueOrDefault(code) ?? string.Empty,
                     };
                 }).ToList();
 
@@ -347,6 +377,54 @@ namespace FactoryManagementSystem.Controllers
             /// against the roster here rather than trusted.
             public string EmployeeCode { get; set; } = string.Empty;
             public string AllocatedBy { get; set; } = string.Empty;
+        }
+
+        public sealed class DirectMarkRequest
+        {
+            public string EmployeeCode { get; set; } = string.Empty;
+
+            /// "direct", "indirect", or empty to clear it.
+            public string Mark { get; set; } = string.Empty;
+
+            public string MarkedBy { get; set; } = string.Empty;
+        }
+
+        /// Says whether somebody belongs in the OWE report's off-the-
+        /// lines block.
+        ///
+        /// Against the employee, not the work detail they happen to be
+        /// standing on: it is a fact about the person's job, and a mark
+        /// tied to a slot would be lost the first time they moved.
+        ///
+        /// Clearing is sending an empty mark, which deletes the row, so
+        /// "nobody has said" keeps exactly one representation.
+        [HttpPost("direct-mark")]
+        public async Task<IActionResult> SetDirectMark(
+            [FromBody] DirectMarkRequest request)
+        {
+            if (_marks == null)
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = "Direct marks need the Supabase store.",
+                });
+            }
+
+            try
+            {
+                await _marks.SetAsync(
+                    request.EmployeeCode, request.Mark, request.MarkedBy);
+                return Ok(new { Success = true });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { Success = false, Message = ex.Message });
+            }
         }
 
         /// Puts somebody on a work detail.

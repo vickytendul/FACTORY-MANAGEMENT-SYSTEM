@@ -283,6 +283,12 @@ if (hasSupabase)
     // and here there is not even a vendor to ask.
     builder.Services.AddSingleton<FactoryManagementSystem.Services.Layouts
         .LayoutHistoryRepository>();
+
+    // Who the floor has said does not belong in the direct block. The
+    // default is "counted", so nothing marked is every figure exactly
+    // as it read before this existed.
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Departments
+        .EmployeeDirectMarkRepository>();
     builder.Services.AddHostedService<FactoryManagementSystem.Services.Layouts
         .LayoutHistoryService>();
 }

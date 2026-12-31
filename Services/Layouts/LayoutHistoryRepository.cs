@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace FactoryManagementSystem.Services.Layouts
 {
@@ -19,12 +21,16 @@ namespace FactoryManagementSystem.Services.Layouts
     public sealed class LayoutHistoryRepository
     {
         private readonly NpgsqlDataSource _dataSource;
+        private readonly IMemoryCache _cache;
         private readonly ILogger<LayoutHistoryRepository> _log;
 
         public LayoutHistoryRepository(
-            NpgsqlDataSource dataSource, ILogger<LayoutHistoryRepository> log)
+            NpgsqlDataSource dataSource,
+            IMemoryCache cache,
+            ILogger<LayoutHistoryRepository> log)
         {
             _dataSource = dataSource;
+            _cache = cache;
             _log = log;
         }
 
@@ -98,6 +104,100 @@ namespace FactoryManagementSystem.Services.Layouts
             _log.LogInformation(
                 "Layout history: {Kept} allocation(s) kept for today.", kept);
             return kept;
+        }
+
+        /// A day that has closed does not change.
+        ///
+        /// Nothing ever rewrites a past day here: the capture only ever
+        /// writes today, so yesterday's snapshot will read the same
+        /// tonight, next week and next March. Today is never held, both
+        /// because the hourly capture moves it and because no caller
+        /// should be asking this for today - the live layout is fresher
+        /// and is what [GetCodesOnLinesForDatesAsync] falls back to.
+        private static readonly TimeSpan ClosedDayTtl = TimeSpan.FromHours(12);
+
+        private static string CacheKey(DateTime day) =>
+            $"LayoutHistory:OnLines:{day:yyyy-MM-dd}";
+
+        /// Who was standing on a line, by day, for the days this has.
+        ///
+        /// Codes only - one column - because that is the whole question
+        /// its caller asks: the direct block is "everybody who came in
+        /// and is not in this set". A reader that needs the line or the
+        /// section gets its own method rather than widening this one;
+        /// the same table has already taught this application twice what
+        /// fetching the row to use one field of it costs.
+        ///
+        /// A day this has nothing for is ABSENT from the result rather
+        /// than present and empty, so the caller can tell "nobody was on
+        /// a line" - which never happens - from "this day was never
+        /// captured", which is every day before the capture was turned
+        /// on. Those days have to fall back to the live layout, with the
+        /// wrongness that has always been there; there is no record
+        /// anywhere to do better from.
+        public async Task<Dictionary<DateTime, HashSet<string>>>
+            GetCodesOnLinesForDatesAsync(IEnumerable<DateTime> days)
+        {
+            var found = new Dictionary<DateTime, HashSet<string>>();
+
+            // Today in UTC is never ahead of the factory's own date -
+            // IST is UTC+5:30 - so a day called closed here has
+            // certainly closed on the floor. Erring this way costs one
+            // uncached read; the other way would serve a running day
+            // from memory.
+            var todayUtc = DateTime.UtcNow.Date;
+
+            var wanted = new List<DateTime>();
+            foreach (var day in days.Select(d => d.Date).Distinct())
+            {
+                if (day < todayUtc &&
+                    _cache.TryGetValue(CacheKey(day), out HashSet<string>? held) &&
+                    held != null)
+                {
+                    found[day] = held;
+                    continue;
+                }
+                wanted.Add(day);
+            }
+
+            if (wanted.Count == 0) return found;
+
+            await using var cmd = _dataSource.CreateCommand("""
+                select snapshot_date, employee_code
+                  from public.layout_history
+                 where snapshot_date = any(@d)
+                """);
+            cmd.Parameters.Add(new NpgsqlParameter("d",
+                NpgsqlDbType.Array | NpgsqlDbType.Date)
+            {
+                Value = wanted.ToArray(),
+            });
+
+            var fetched = new Dictionary<DateTime, HashSet<string>>();
+            await using (var r = await cmd.ExecuteReaderAsync())
+            {
+                while (await r.ReadAsync())
+                {
+                    var day = r.GetDateTime(0).Date;
+                    var code = r.IsDBNull(1) ? string.Empty : r.GetString(1).Trim();
+                    if (code.Length == 0) continue;
+                    if (!fetched.TryGetValue(day, out var set))
+                    {
+                        set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        fetched[day] = set;
+                    }
+                    set.Add(code);
+                }
+            }
+
+            foreach (var (day, set) in fetched)
+            {
+                found[day] = set;
+                if (day < todayUtc)
+                    _cache.Set(CacheKey(day), set, ClosedDayTtl);
+            }
+
+            return found;
         }
     }
 }

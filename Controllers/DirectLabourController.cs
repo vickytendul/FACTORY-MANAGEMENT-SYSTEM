@@ -70,6 +70,28 @@ namespace FactoryManagementSystem.Controllers
         private readonly Services.Attendance.IAttendanceRepository? _marks;
         private readonly DepartmentLayoutRepository? _departments;
 
+        /// The floor as it stood on each day of the range, where that
+        /// was written down.
+        ///
+        /// Without it this block reads a past week off today's layout -
+        /// the comment in [GatherAsync] has said so for as long as the
+        /// block has existed - because layout_transactions keeps only
+        /// the floor as it is now. Null when Supabase is not configured,
+        /// and empty for every day before the capture was turned on; in
+        /// both cases the live layout answers, as it always did.
+        private readonly Services.Layouts.LayoutHistoryRepository? _history;
+
+        /// Whether a day that was written down is used in place of the
+        /// live layout. LayoutHistory:UsePastDays, default on.
+        ///
+        /// Here because it changes figures the floor reads. The day it
+        /// goes out it changes nothing at all - there is no history
+        /// behind it yet, and today always answers from the live layout
+        /// - but from tomorrow a past day stops moving when somebody
+        /// changes a CC, and anybody comparing against a printed sheet
+        /// will see the difference. One setting turns it off.
+        private readonly bool _usePastDays;
+
         private const int CompCode = 17;
         private const int WorkingMinutesPerDay = 480;
 
@@ -90,13 +112,19 @@ namespace FactoryManagementSystem.Controllers
             CompanyAttendanceService attendance,
             ILayoutRepository layouts,
             Services.Attendance.IAttendanceRepository? marks = null,
-            DepartmentLayoutRepository? departments = null)
+            DepartmentLayoutRepository? departments = null,
+            Services.Layouts.LayoutHistoryRepository? history = null,
+            IConfiguration? configuration = null)
         {
             _companyApi = companyApi;
             _attendance = attendance;
             _layouts = layouts;
             _marks = marks;
             _departments = departments;
+            _history = history;
+            _usePastDays = !string.Equals(
+                configuration?["LayoutHistory:UsePastDays"], "false",
+                StringComparison.OrdinalIgnoreCase);
         }
 
         /// The three trades worth naming off the lines, or nothing.
@@ -314,9 +342,14 @@ namespace FactoryManagementSystem.Controllers
             // now. The same snapshot the OWE rows above are built from,
             // which is what matters here: direct is defined as "not in
             // those rows", so it has to be the same reading of who is
-            // in them. For a range in the past this means somebody who
-            // has since moved onto a line is treated as being on it
-            // then too.
+            // in them.
+            //
+            // This is today's answer, and the fallback for any past day
+            // that was never written down. For those days it carries the
+            // old wrongness - somebody who has since moved onto a line
+            // reads as having been on it then too - because there is no
+            // record anywhere to do better from. Days the capture did
+            // write are taken from it instead, just below.
             var onLine = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
@@ -399,6 +432,39 @@ namespace FactoryManagementSystem.Controllers
 
             var days = 0;
 
+            // The floor as it stood on each day of the range, for the
+            // days that were written down.
+            //
+            // Days this has nothing for are absent, and fall through to
+            // [onLine] above - the live layout, with the wrongness that
+            // has always been there. That is every day before the
+            // capture was turned on, and there is no record anywhere to
+            // do better from.
+            //
+            // Today is deliberately not asked for: the live layout is
+            // fresher than an hourly snapshot of itself, and a
+            // supervisor who moves somebody at nine should see it at
+            // nine.
+            var history = new Dictionary<DateTime, HashSet<string>>();
+            if (_history != null && _usePastDays)
+            {
+                try
+                {
+                    var past = new List<DateTime>();
+                    for (var d = from; d <= to; d = d.AddDays(1))
+                        if (d.Date < DateTime.UtcNow.Date) past.Add(d.Date);
+
+                    if (past.Count > 0)
+                        history = await _history.GetCodesOnLinesForDatesAsync(past);
+                }
+                catch
+                {
+                    // The live layout answers, as it did before any of
+                    // this existed. Quietly, because the floor could do
+                    // nothing about it either way.
+                }
+            }
+
             // Who stood in on a line, for every day of the range, in one
             // statement.
             //
@@ -473,21 +539,30 @@ namespace FactoryManagementSystem.Controllers
                 // counting training - both of which only made an older
                 // gap show.
                 //
-                // Treated exactly like a layout row: added to [onLine],
-                // so every rule below that already asks "is this person
-                // on a line?" gets the right answer without being
-                // changed. Covering on a line somebody is already laid
-                // out on adds nothing - the set is a set.
-                var coveringToday = new HashSet<string>(
+                // Treated exactly like a layout row: put in the day's
+                // set, so every rule below that already asks "is this
+                // person on a line?" gets the right answer without
+                // being changed. Covering on a line somebody is already
+                // laid out on adds nothing - the set is a set.
+                //
+                // The day's own set, from the day's own snapshot where
+                // there is one and from the live layout where there is
+                // not. It used to be one set for the whole range, which
+                // meant today's cover rows had to be taken back out at
+                // the end of each day or a Monday stand-in read as
+                // being on a line all week.
+                var onLineToday = new HashSet<string>(
+                    history.GetValueOrDefault(day.Date) ?? onLine,
                     StringComparer.OrdinalIgnoreCase);
+
                 foreach (var cover in covers.GetValueOrDefault(
                     DateTime.SpecifyKind(day.Date, DateTimeKind.Utc))
                         ?? EmptyCovers)
                 {
-                    if (onLine.Add(cover)) coveringToday.Add(cover);
+                    onLineToday.Add(cover);
                 }
 
-                foreach (var code in onLine)
+                foreach (var code in onLineToday)
                 {
                     if (!codes.TryGetValue(code, out var lineCode)) continue;
                     if (CompanyAttendanceService.IsPresent(lineCode)) onLinePresent++;
@@ -502,7 +577,7 @@ namespace FactoryManagementSystem.Controllers
                     // feeds OWE, so the line wins - and counting the
                     // person in both would break the very tally this
                     // block exists to let the floor run.
-                    if (onLine.Contains(code)) continue;
+                    if (onLineToday.Contains(code)) continue;
 
                     if (!codes.TryGetValue(code, out var payrollCode)) continue;
                     if (!CompanyAttendanceService.IsPresent(payrollCode)) continue;
@@ -582,7 +657,7 @@ namespace FactoryManagementSystem.Controllers
                 // allocated, which is the point of printing it.
                 foreach (var (code, employee) in byCode)
                 {
-                    if (onLine.Contains(code)) continue;
+                    if (onLineToday.Contains(code)) continue;
                     if (placements.ContainsKey(code)) continue;
                     if (code.StartsWith(StaffPrefix, StringComparison.OrdinalIgnoreCase))
                         continue;
@@ -623,11 +698,6 @@ namespace FactoryManagementSystem.Controllers
                         Placed: false, Training: false));
                 }
 
-                // Today's cover rows are today's. Left in, a person who
-                // stood in on Monday would read as being on a line all
-                // week, and a range would quietly lose them from this
-                // block on every day but the one they covered.
-                foreach (var cover in coveringToday) onLine.Remove(cover);
             }
 
             return new Gathered(null, counted, onLinePresent, days);

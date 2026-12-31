@@ -273,6 +273,18 @@ if (hasSupabase)
     // only answers for a range that includes today, so a day that goes
     // uncaptured can never be captured afterwards.
     builder.Services.AddHostedService<PayrollCaptureService>();
+
+    // The floor as it stood, by day. layout_transactions only ever holds
+    // the floor as it is now - a position's row is written over when
+    // somebody else takes that position, and Change CC flips is_active
+    // without recording when - so every report about a past day is
+    // really being shown this morning's allocation. Same reasoning as
+    // the capture above: a day that goes unwritten cannot be recovered,
+    // and here there is not even a vendor to ask.
+    builder.Services.AddSingleton<FactoryManagementSystem.Services.Layouts
+        .LayoutHistoryRepository>();
+    builder.Services.AddHostedService<FactoryManagementSystem.Services.Layouts
+        .LayoutHistoryService>();
 }
 
 builder.Services.AddSingleton<FirestoreAttendanceRepository>();

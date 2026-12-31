@@ -139,6 +139,14 @@ namespace FactoryManagementSystem.Services.Attendance
                 MarkKey, MarkPrint);
         }
 
+        /// Supabase only, and not compared. The whole point of this
+        /// method is that it reads two columns instead of twenty-three;
+        /// running Firestore's day-at-a-time version beside it to check
+        /// the answers would spend exactly what it was written to save.
+        public Task<Dictionary<DateTime, HashSet<string>>>
+            GetCoverCodesForDatesAsync(IEnumerable<DateTime> utcDates) =>
+            _supabase.GetCoverCodesForDatesAsync(utcDates);
+
         public void InvalidateCache()
         {
             _firebase.InvalidateCache();

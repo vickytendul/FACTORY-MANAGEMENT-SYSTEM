@@ -239,6 +239,47 @@ namespace FactoryManagementSystem.Services.Attendance
         public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate) =>
             QueryAsync(Cols + " where attendance_date = @d", Ts("d", utcDate));
 
+        public async Task<Dictionary<DateTime, HashSet<string>>>
+            GetCoverCodesForDatesAsync(IEnumerable<DateTime> utcDates)
+        {
+            var days = utcDates
+                .Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
+                .Distinct()
+                .ToArray();
+
+            var found = new Dictionary<DateTime, HashSet<string>>();
+            if (days.Length == 0) return found;
+
+            await using var cmd = _dataSource.CreateCommand("""
+                select attendance_date, replacement_employee_code
+                  from public.attendance_transactions
+                 where attendance_date = any(@d)
+                   and replacement_employee_code is not null
+                   and btrim(replacement_employee_code) <> ''
+                """);
+            cmd.Parameters.Add(new NpgsqlParameter("d",
+                NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
+            {
+                Value = days,
+            });
+
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                var day = DateTime.SpecifyKind(
+                    r.GetDateTime(0).Date, DateTimeKind.Utc);
+                var code = r.GetString(1).Trim();
+                if (code.Length == 0) continue;
+                if (!found.TryGetValue(day, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    found[day] = set;
+                }
+                set.Add(code);
+            }
+            return found;
+        }
+
         public Task<List<AttendanceTransaction>> GetByReplacementCodesAsync(
             DateTime utcDate, IEnumerable<string> replacementCodes)
         {

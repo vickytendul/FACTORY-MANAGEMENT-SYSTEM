@@ -224,6 +224,9 @@ namespace FactoryManagementSystem.Controllers
         /// is taken as written.
         private const string UnplacedSewingRow = "SEWING";
 
+        /// A day on which nobody stood in for anybody.
+        private static readonly HashSet<string> EmptyCovers = new();
+
         /// On the roster and already gone.
         ///
         /// The field is never blank: an active employee carries the
@@ -396,6 +399,37 @@ namespace FactoryManagementSystem.Controllers
 
             var days = 0;
 
+            // Who stood in on a line, for every day of the range, in one
+            // statement.
+            //
+            // It was a read per day inside the loop, of every column of
+            // every attendance row of that day, to use one field of a
+            // few of them - thirty wide uncached reads for a month view,
+            // on an endpoint a page re-reads while it is open. See
+            // [IAttendanceRepository.GetCoverCodesForDatesAsync].
+            //
+            // A range with no cover rows at all is the normal answer for
+            // a quiet week and costs nothing; a store that cannot be
+            // read leaves it empty, which counts a person or two twice
+            // rather than refusing the whole block an answer.
+            var covers = new Dictionary<DateTime, HashSet<string>>();
+            if (_marks != null)
+            {
+                try
+                {
+                    var wanted = new List<DateTime>();
+                    for (var d = from; d <= to; d = d.AddDays(1))
+                        wanted.Add(DateTime.SpecifyKind(d.Date, DateTimeKind.Utc));
+                    covers = await _marks.GetCoverCodesForDatesAsync(wanted);
+                }
+                catch
+                {
+                    // Said in the comment above: the lesser wrong, and
+                    // quietly, because the floor could do nothing about
+                    // it either way.
+                }
+            }
+
             // Everybody on a line who came in, counted here too.
             //
             // Not because the sheet needs the figure - it has its own,
@@ -436,27 +470,11 @@ namespace FactoryManagementSystem.Controllers
                 // out on adds nothing - the set is a set.
                 var coveringToday = new HashSet<string>(
                     StringComparer.OrdinalIgnoreCase);
-                if (_marks != null)
+                foreach (var cover in covers.GetValueOrDefault(
+                    DateTime.SpecifyKind(day.Date, DateTimeKind.Utc))
+                        ?? EmptyCovers)
                 {
-                    try
-                    {
-                        foreach (var mark in await _marks.GetForDateAsync(
-                            DateTime.SpecifyKind(day.Date, DateTimeKind.Utc)))
-                        {
-                            var cover = (mark.ReplacementEmployeeCode ?? string.Empty).Trim();
-                            if (cover.Length > 0 && onLine.Add(cover))
-                                coveringToday.Add(cover);
-                        }
-                    }
-                    catch
-                    {
-                        // One day's cover rows missing is a person or
-                        // two counted twice, which is wrong. The whole
-                        // block refusing to answer is wrong for
-                        // everybody. The lesser is taken, quietly,
-                        // because there is nothing the floor could do
-                        // about it either way.
-                    }
+                    if (onLine.Add(cover)) coveringToday.Add(cover);
                 }
 
                 foreach (var code in onLine)

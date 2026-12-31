@@ -81,6 +81,13 @@ namespace FactoryManagementSystem.Services.Users
             {
                 // DEVIKA, a checker, reads the quality sheet.
                 ["GUL1456"] = QualityChecker,
+
+                // GUA0034 administers the system. Granted to the person
+                // and not to the designation: whatever payroll files
+                // them under, the rules below would send them to
+                // whatever that word means for everybody who carries
+                // it, and this is a grant to one person.
+                ["GUA0034"] = Admin,
             };
 
         /// The tier for one employee code, or null when the floor and

@@ -358,8 +358,16 @@ public class LineStrengthReportService
         var payroll = await _companyAttendance.GetCodesForDateAsync(today);
 
         var layoutTransactions = await _layouts.GetActiveLayoutTransactionsAsync();
-        var attendance = await _attendance.GetForDateAsync(
-            DateTime.SpecifyKind(today, DateTimeKind.Utc));
+        // Only the rows that name somebody standing in, and only the
+        // five fields the two loops below read.
+        //
+        // It asked for the whole day's attendance - twenty-three
+        // columns of every row, uncached - and then skipped every row
+        // without a cover, which on a normal day is four hundred and
+        // thirty of the five hundred. This is the Home Screen card, so
+        // that ran on every load of the first screen anybody opens.
+        var attendance = await _attendance.GetCoverRowsForDatesAsync(
+            new[] { DateTime.SpecifyKind(today, DateTimeKind.Utc) });
 
         // (LineId, EmployeeCode) -> somebody is standing in for them on
         // THAT line today.
@@ -373,11 +381,9 @@ public class LineStrengthReportService
         foreach (var a in attendance)
         {
             if (a.LineId <= 0) continue;
-            var who = (a.EmployeeCode ?? string.Empty).Trim();
-            var cover = (a.ReplacementEmployeeCode ?? string.Empty).Trim();
-            if (who.Length == 0 || cover.Length == 0) continue;
-            coverOf[(a.LineId, who.ToUpperInvariant())] =
-                (cover, (a.ReplacementEmployeeName ?? string.Empty).Trim());
+            if (a.EmployeeCode.Length == 0) continue;
+            coverOf[(a.LineId, a.EmployeeCode.ToUpperInvariant())] =
+                (a.ReplacementCode, a.ReplacementName);
         }
 
         // The replacement's own code -> the line they were put on today.
@@ -394,12 +400,10 @@ public class LineStrengthReportService
         foreach (var a in attendance)
         {
             if (a.LineId <= 0) continue;
-            var cover = (a.ReplacementEmployeeCode ?? string.Empty).Trim();
-            if (cover.Length == 0) continue;
-            var instead = (a.EmployeeCode ?? string.Empty).Trim();
-            if (string.Equals(cover, instead, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(a.ReplacementCode, a.EmployeeCode,
+                    StringComparison.OrdinalIgnoreCase))
                 continue;
-            standingOnInsteadOf[cover] = (a.LineId, instead);
+            standingOnInsteadOf[a.ReplacementCode] = (a.LineId, a.EmployeeCode);
         }
 
         // Which table each row stands in, read from the LayoutMaster for

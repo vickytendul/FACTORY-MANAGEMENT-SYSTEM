@@ -420,7 +420,17 @@ namespace FactoryManagementSystem.Controllers
                     var wanted = new List<DateTime>();
                     for (var d = from; d <= to; d = d.AddDays(1))
                         wanted.Add(DateTime.SpecifyKind(d.Date, DateTimeKind.Utc));
-                    covers = await _marks.GetCoverCodesForDatesAsync(wanted);
+
+                    foreach (var row in await _marks.GetCoverRowsForDatesAsync(wanted))
+                    {
+                        if (!covers.TryGetValue(row.Date, out var set))
+                        {
+                            set = new HashSet<string>(
+                                StringComparer.OrdinalIgnoreCase);
+                            covers[row.Date] = set;
+                        }
+                        set.Add(row.ReplacementCode);
+                    }
                 }
                 catch
                 {

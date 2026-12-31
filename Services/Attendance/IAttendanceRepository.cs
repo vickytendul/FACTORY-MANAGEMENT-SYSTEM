@@ -44,26 +44,25 @@ namespace FactoryManagementSystem.Services.Attendance
         Task<List<AttendanceMark>> GetByReplacementCodesForDatesAsync(
             IEnumerable<string> replacementCodes, IEnumerable<DateTime> utcDates);
 
-        /// Who stood in on a line, by day, over a range: the employee
-        /// codes and nothing else.
+        /// Who stood in for whom, over a range.
         ///
-        /// One statement for the whole range, two columns, and only the
-        /// rows that name a replacement - which on a normal day is
+        /// One statement for the whole range, five columns, and only
+        /// the rows that name a replacement - which on a normal day is
         /// seventy-odd out of five hundred.
         ///
-        /// It exists because the obvious way cost far too much. The
-        /// direct block wanted the cover codes and called
-        /// [GetForDateAsync] once per day of its range: twenty-three
-        /// columns of every attendance row of every day, names and
-        /// arrays included, uncached, to read one field. A month view
-        /// is thirty of those reads in one request, and the OWE page
-        /// re-reads itself while it is open. It put six megabytes on
-        /// the wire per request and showed up the same afternoon as a
-        /// step in the database's egress.
+        /// It exists because both its callers had been asking for the
+        /// whole row. The Home Screen card called [GetForDateAsync] for
+        /// today and the direct block called it once per day of its
+        /// range: twenty-three columns of every attendance row, names
+        /// and arrays included, uncached, to read four fields. A month
+        /// view is thirty of those reads in one request, and both
+        /// screens re-read themselves while they are open. The two
+        /// landed a day apart and the database's egress doubled.
         ///
-        /// The lesson is the one above it: a query written for the
-        /// field you want, not the row it sits in.
-        Task<Dictionary<DateTime, HashSet<string>>> GetCoverCodesForDatesAsync(
+        /// The lesson is the one on [GetByReplacementCodesForDatesAsync]
+        /// above, which was written after the same mistake in the same
+        /// table: ask for the field you want, not the row it sits in.
+        Task<List<CoverRow>> GetCoverRowsForDatesAsync(
             IEnumerable<DateTime> utcDates);
 
         void InvalidateCache();

@@ -239,19 +239,20 @@ namespace FactoryManagementSystem.Services.Attendance
         public Task<List<AttendanceTransaction>> GetForDateAsync(DateTime utcDate) =>
             QueryAsync(Cols + " where attendance_date = @d", Ts("d", utcDate));
 
-        public async Task<Dictionary<DateTime, HashSet<string>>>
-            GetCoverCodesForDatesAsync(IEnumerable<DateTime> utcDates)
+        public async Task<List<CoverRow>> GetCoverRowsForDatesAsync(
+            IEnumerable<DateTime> utcDates)
         {
             var days = utcDates
                 .Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
                 .Distinct()
                 .ToArray();
 
-            var found = new Dictionary<DateTime, HashSet<string>>();
+            var found = new List<CoverRow>();
             if (days.Length == 0) return found;
 
             await using var cmd = _dataSource.CreateCommand("""
-                select attendance_date, replacement_employee_code
+                select attendance_date, line_id, employee_code,
+                       replacement_employee_code, replacement_employee_name
                   from public.attendance_transactions
                  where attendance_date = any(@d)
                    and replacement_employee_code is not null
@@ -266,16 +267,14 @@ namespace FactoryManagementSystem.Services.Attendance
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
             {
-                var day = DateTime.SpecifyKind(
-                    r.GetDateTime(0).Date, DateTimeKind.Utc);
-                var code = r.GetString(1).Trim();
-                if (code.Length == 0) continue;
-                if (!found.TryGetValue(day, out var set))
-                {
-                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    found[day] = set;
-                }
-                set.Add(code);
+                var cover = r.IsDBNull(3) ? string.Empty : r.GetString(3).Trim();
+                if (cover.Length == 0) continue;
+                found.Add(new CoverRow(
+                    DateTime.SpecifyKind(r.GetDateTime(0).Date, DateTimeKind.Utc),
+                    r.IsDBNull(1) ? 0 : r.GetInt32(1),
+                    r.IsDBNull(2) ? string.Empty : r.GetString(2).Trim(),
+                    cover,
+                    r.IsDBNull(4) ? string.Empty : r.GetString(4).Trim()));
             }
             return found;
         }

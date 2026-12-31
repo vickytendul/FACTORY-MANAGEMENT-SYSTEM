@@ -27,24 +27,28 @@ namespace FactoryManagementSystem.Services.Attendance
 
         /// A day at a time, which is what Firestore offers. The saving
         /// this method exists for is a Postgres one - one statement for
-        /// a range, two columns of it - and there is nothing here to
+        /// a range, five columns of it - and there is nothing here to
         /// win: the store is not the one the factory reads any more.
-        public async Task<Dictionary<DateTime, HashSet<string>>>
-            GetCoverCodesForDatesAsync(IEnumerable<DateTime> utcDates)
+        public async Task<List<CoverRow>> GetCoverRowsForDatesAsync(
+            IEnumerable<DateTime> utcDates)
         {
-            var found = new Dictionary<DateTime, HashSet<string>>();
+            var found = new List<CoverRow>();
             foreach (var date in utcDates
                 .Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc))
                 .Distinct())
             {
-                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var row in await _firestore
                     .GetAttendanceForDateAsync(date))
                 {
-                    var code = (row.ReplacementEmployeeCode ?? string.Empty).Trim();
-                    if (code.Length > 0) set.Add(code);
+                    var cover = (row.ReplacementEmployeeCode ?? string.Empty).Trim();
+                    if (cover.Length == 0) continue;
+                    found.Add(new CoverRow(
+                        date,
+                        row.LineId,
+                        (row.EmployeeCode ?? string.Empty).Trim(),
+                        cover,
+                        (row.ReplacementEmployeeName ?? string.Empty).Trim()));
                 }
-                if (set.Count > 0) found[date] = set;
             }
             return found;
         }

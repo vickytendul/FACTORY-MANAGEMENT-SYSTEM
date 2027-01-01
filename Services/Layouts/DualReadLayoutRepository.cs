@@ -275,6 +275,13 @@ namespace FactoryManagementSystem.Services.Layouts
                 _firebase.GetAllLayoutTransactionsAsync(),
                 _supabase.GetAllLayoutTransactionsAsync, TxKey, TxPrint);
 
+        /// Supabase alone, and not compared. Firestore's answer carries
+        /// every field; Supabase's carries the three this errand writes
+        /// from, so the two differ by design and a comparison would
+        /// report that difference on every run.
+        public Task<List<LayoutTransaction>> GetSectionBackfillRowsAsync() =>
+            _supabase.GetSectionBackfillRowsAsync();
+
         private static string IdMasterKey(IdentifiedMaster m) => m.DocumentId;
         private static string IdMasterPrint(IdentifiedMaster m) => MasterPrint(m.Record);
 

@@ -88,12 +88,26 @@ namespace FactoryManagementSystem.Services.Layouts
         /// stale - it is dropped the moment anybody saves an
         /// allocation. The window is what a change made outside the
         /// application would wait, and the floor does not make those.
-        private static readonly TimeSpan TransactionTtl = TimeSpan.FromMinutes(10);
+        ///
+        /// An hour on the same argument. Ten was never chosen against
+        /// anything: it was a minute's replacement, picked to outlast a
+        /// screen's refresh tick, and every minute past that was simply
+        /// left on the table. What expiry actually costs is a reread of
+        /// the whole table on the next request, and between five and
+        /// six in the evening and eight the next morning - the hours
+        /// nobody is allocating and a wall screen is still ticking -
+        /// ten minutes spends that eighty-four times over for a table
+        /// that has not moved. An hour spends it fourteen.
+        ///
+        /// It stays honest for the same reason ten did: a save drops
+        /// it, so the only change that waits out the window is one made
+        /// in the SQL editor, and nobody edits allocations there.
+        private static readonly TimeSpan TransactionTtl = TimeSpan.FromHours(1);
         /// The master counts, on the same terms and for the same reason
         /// as TransactionTtl above: dropped on every write, so the
         /// window is only what a change made outside the application
         /// would wait.
-        private static readonly TimeSpan MasterTtl = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan MasterTtl = TimeSpan.FromHours(1);
 
         private readonly IMemoryCache _cache;
 
@@ -435,36 +449,64 @@ namespace FactoryManagementSystem.Services.Layouts
         /// empty strings and zeroes - so a caller that starts reading
         /// one gets a blank rather than a wrong value. Hence the name:
         /// this is the history, not a transaction.
+        /// The seven fields the history is rebuilt from, and no more.
+        ///
+        /// This read is the whole table, active rows and released ones
+        /// together, and it grows by every allocation the factory ever
+        /// makes - 4,582 rows today. LineSummaryController says in its
+        /// own comment that reading it was the single most expensive
+        /// thing this application did, and it was doing it fourteen
+        /// columns wide to use seven: 603 kB on the wire where 304 kB
+        /// answers the same questions.
+        ///
+        /// What the callers want from it:
+        ///   LayoutHistory.Build  employee_code, line_id,
+        ///                        allocated_date_time, is_active
+        ///   LineSummary          + section, cc_id, employee_name
+        ///   LineRunDayCounter    + cc_id
+        ///
+        /// The names and the operation came along because they were in
+        /// the table, not because anybody read them. MigrateSection is
+        /// the one caller that wants more, and it is an admin errand run
+        /// by hand - it reads its own columns, in [MigrateCols].
         private const string HistoryCols = """
-            select firebase_doc_id, layout_master_id, line_id, line_name,
-                   cc_id, cc_no, layout_no, operation_name, machine_type,
-                   section, employee_code, employee_name,
+            select line_id, cc_id, section, employee_code, employee_name,
                    allocated_date_time, is_active
             from public.layout_transactions
             """;
 
         private static LayoutTransaction ReadHistory(NpgsqlDataReader r) => new()
         {
-            FirestoreId = r.GetString(0),
-            TransactionId = 0,           // 0 on every Firebase row; never stored
-            LayoutMasterId = r.GetInt32(1),
-            LineId = r.GetInt32(2),
-            LineName = r.GetString(3),
-            CCId = r.GetInt32(4),
-            CCNo = r.GetString(5),
-            LayoutNo = r.IsDBNull(6) ? 1 : r.GetInt32(6),
-            OperationName = r.GetString(7),
-            MachineType = r.GetString(8),
-            Section = r.GetString(9),
-            EmployeeCode = r.GetString(10),
-            EmployeeName = r.GetString(11),
+            LineId = r.GetInt32(0),
+            CCId = r.GetInt32(1),
+            Section = r.GetString(2),
+            EmployeeCode = r.GetString(3),
+            EmployeeName = r.GetString(4),
             // Read the way ReadTx reads it: timestamptz comes back as an
             // offset, and taking it as a plain DateTime would shift
             // every comparison the history makes by five and a half
             // hours.
-            AllocatedDateTime = r.GetFieldValue<DateTimeOffset>(12).UtcDateTime,
-            IsActive = r.GetBoolean(13),
+            AllocatedDateTime = r.GetFieldValue<DateTimeOffset>(5).UtcDateTime,
+            IsActive = r.GetBoolean(6),
+            // The rest are left at their defaults, which the note above
+            // [HistoryCols] explains: a caller that starts reading
+            // FirestoreId or OperationName off one of these gets a blank
+            // rather than a wrong value, and should ask for the column.
         };
+
+        /// Uncached on purpose: run by hand, perhaps once, and holding
+        /// its rows would push the reads that matter out of the cache.
+        public Task<List<LayoutTransaction>> GetSectionBackfillRowsAsync() =>
+            QueryAsync("""
+                select firebase_doc_id, layout_master_id, section
+                from public.layout_transactions
+                """,
+                r => new LayoutTransaction
+                {
+                    FirestoreId = r.GetString(0),
+                    LayoutMasterId = r.GetInt32(1),
+                    Section = r.GetString(2),
+                });
 
         public async Task<List<LayoutTransaction>> GetAllLayoutTransactionsAsync()
         {

@@ -105,9 +105,28 @@ namespace FactoryManagementSystem.Services.Layouts
         /// while people are standing on it.
         Task<bool> HasActiveAllocationsForLayoutAsync(int ccId, int layoutNo);
 
-        /// Every transaction, active and inactive. Only the one-off
-        /// section backfill needs this.
+        /// Every transaction, active and inactive, for rebuilding the
+        /// floor as it stood on a past day - see LayoutHistory.
+        ///
+        /// Seven fields, not the whole row. The rest come back at their
+        /// defaults, so a caller that needs the operation or the
+        /// document id asks for a read that has them rather than
+        /// reading a blank off one of these. The note on
+        /// SupabaseLayoutRepository.HistoryCols says which and why.
+        ///
+        /// The most expensive read in the application: the whole table,
+        /// and it grows by every allocation the factory ever makes. It
+        /// is only taken when a range reaches before today.
         Task<List<LayoutTransaction>> GetAllLayoutTransactionsAsync();
+
+        /// The one-off section backfill's own read: the three fields it
+        /// writes from, which are not the seven the history wants.
+        ///
+        /// Separate because that errand is run by hand perhaps once,
+        /// and the history read is taken every time somebody opens a
+        /// month on the OWE sheet. Neither should carry the other's
+        /// columns.
+        Task<List<LayoutTransaction>> GetSectionBackfillRowsAsync();
 
         // ── LayoutMaster writes ─────────────────────────────────────────
         //

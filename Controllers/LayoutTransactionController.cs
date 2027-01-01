@@ -237,7 +237,7 @@ namespace FactoryManagementSystem.Controllers
         [HttpGet("migrate-section")]
         public async Task<IActionResult> MigrateSection()
         {
-            var all = await _layouts.GetAllLayoutTransactionsAsync();
+            var all = await _layouts.GetSectionBackfillRowsAsync();
             var total = all.Count;
 
             var candidates = all

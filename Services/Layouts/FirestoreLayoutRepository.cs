@@ -285,6 +285,12 @@ namespace FactoryManagementSystem.Services.Layouts
             return snapshot.Documents.Select(d => d.ConvertTo<LayoutTransaction>()).ToList();
         }
 
+        /// The same read: a document store hands over the whole document
+        /// either way, so there is no narrower version of it here. The
+        /// split is Supabase's, where columns are what cost.
+        public Task<List<LayoutTransaction>> GetSectionBackfillRowsAsync() =>
+            GetAllLayoutTransactionsAsync();
+
         // ── LayoutMaster writes ─────────────────────────────────────────
 
         public async Task<LayoutCopyResult> CopyLayoutAsync(int ccId, int sourceLayoutNo, int targetLayoutNo)

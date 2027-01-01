@@ -132,10 +132,18 @@ namespace FactoryManagementSystem.Services.Attendance
         // will next March, so a month's report re-reading it every five
         // minutes is re-reading a fact.
         //
-        // So: rows for days before today are kept, rows for today never
-        // are. A supervisor marking attendance sees their own marking at
-        // once, which is the whole reason today is excluded; everything
-        // behind it is history and is served from memory.
+        // So: rows for days before today are kept for hours. Today is
+        // kept too now, but only for ninety seconds - see RunningDayTtl.
+        //
+        // Today used to be excluded outright, so that a supervisor
+        // marking attendance saw their own marking at once. That rule is
+        // unchanged and is not what was keeping today out: every write
+        // to this table goes through AttendanceController's POST or PUT,
+        // both of which call InvalidateCache, which cancels the day's
+        // token and drops it. The supervisor's own save is what clears
+        // it, not the clock. Refusing to hold today as well was simply
+        // belt and braces, and it was the most expensive belt in the
+        // application.
         //
         // It was uncached altogether, on the grounds that Postgres is not
         // billed per row the way Firestore is. True of the query time and
@@ -149,6 +157,29 @@ namespace FactoryManagementSystem.Services.Attendance
         // needs on the chance that ten other lines ask next.
         private static readonly TimeSpan ClosedDayTtl = TimeSpan.FromHours(2);
 
+        /// Today, which is still being written and so is held only long
+        /// enough to stop the same question being asked twice over.
+        ///
+        /// This was the last large uncached read in the application -
+        /// fifty-one kilobytes of today's marks, taken again by every
+        /// screen that refreshes, on every page that shows the floor.
+        /// LineSummary had wrapped its own answer and was protected;
+        /// the Home Screen card, Strength Summary, Operator Tracking
+        /// and the off-the-lines block had not, and each paid for its
+        /// own pass. Holding it here covers all of them at once.
+        ///
+        /// Ninety seconds because the devices are what make this
+        /// expensive, not the data. Old builds of the app are still in
+        /// use on the floor and they refresh on the interval they were
+        /// built with - a minute, where the current one waits ten - and
+        /// nothing in a build already installed can be changed. A
+        /// window here is the only thing that caps what a client can
+        /// cost, whatever it asks for and however often.
+        ///
+        /// A supervisor's save still clears it at once: see the note
+        /// above on why that never depended on today being excluded.
+        private static readonly TimeSpan RunningDayTtl = TimeSpan.FromSeconds(90);
+
         /// One token per day held, so a write drops that day and leaves
         /// the rest alone. IMemoryCache cannot forget by prefix;
         /// cancelling a token is how it is asked to.
@@ -158,7 +189,12 @@ namespace FactoryManagementSystem.Services.Attendance
         /// this useless exactly when it matters: supervisors mark
         /// attendance all morning, across every line, and each save
         /// would have thrown away a month of settled days to record one
-        /// thing about today. Today is not held in the first place.
+        /// thing about today.
+        ///
+        /// Today has a token like any other day, and it is the one that
+        /// gets cancelled all morning. That is the point: it is how a
+        /// supervisor's own save reaches their own screen before the
+        /// ninety seconds are up.
         private static readonly ConcurrentDictionary<DateTime, CancellationTokenSource>
             _dayTokens = new();
 
@@ -196,8 +232,7 @@ namespace FactoryManagementSystem.Services.Attendance
 
             foreach (var d in days)
             {
-                if (d < today
-                    && _cache.TryGetValue(HeldKey(scope, d), out List<AttendanceMark>? hit)
+                if (_cache.TryGetValue(HeldKey(scope, d), out List<AttendanceMark>? hit)
                     && hit != null)
                 {
                     result.AddRange(hit);
@@ -215,14 +250,16 @@ namespace FactoryManagementSystem.Services.Attendance
 
             foreach (var d in wanted)
             {
-                if (d >= today) continue;
-
                 // An empty day is kept too. A line that did not run on a
                 // Sunday would otherwise be asked about for ever.
                 _cache.Set(
                     HeldKey(scope, d),
                     rows.Where(r => Utc(r.AttendanceDate) == d).ToList(),
-                    new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = ClosedDayTtl }
+                    new MemoryCacheEntryOptions
+                    {
+                        AbsoluteExpirationRelativeToNow =
+                            d < today ? ClosedDayTtl : RunningDayTtl,
+                    }
                         .AddExpirationToken(new CancellationChangeToken(TokenFor(d).Token)));
             }
 

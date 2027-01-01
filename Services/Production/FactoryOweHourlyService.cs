@@ -131,33 +131,49 @@ namespace FactoryManagementSystem.Services.Production
                 }
             }
 
-            // What the readings missed, put in the last hour they
-            // reached.
+            // The last slot, which no reading ever closes.
             //
-            // A reading is taken at the end of each slot and there is no
-            // slot after the ninth, so anything the floor makes after
-            // that is never read. On 1 January the ninth was read at
-            // 16:32 with 4,280 pieces and the factory went on to 5,720;
-            // the strip ended on 39% beside a sheet saying 47%, and the
-            // two were not a disagreement about the day but about when
-            // somebody last looked.
+            // ShiftSlots.OpenEnded is read once and for all there: "no
+            // reading is taken at its end, because a reading there would
+            // close it; its figure is the day's total less the last
+            // reading before it". That sentence is this block. The strip
+            // was leaving the slot out altogether, and leaving out an
+            // hour takes out its minutes as well as its work - so the
+            // strip divided a whole day by four hundred and twenty
+            // minutes while the sheet beside it divided by four hundred
+            // and eighty, and the two could not meet however the
+            // numerator was patched.
             //
-            // So each line's shortfall against what the sheet has it
-            // down for is added to the last hour that was read. That is
-            // already this file's rule for a gap in the middle of a day -
-            // "a day with a gap in its readings puts those hours' work in
-            // the hour that was read" - and overtime is the same gap with
-            // nothing after it. It is also what the caller asks for in so
-            // many words: built from these same lines, so the last
-            // cumulative figure is the factory OWE beside it.
+            // On 1 January the ninth slot was read at 16:32 with 4,280
+            // pieces; the floor went on to 5,720 and nothing read it.
             //
-            // Only ever upwards. A line whose readings already come to
-            // more than the sheet has is left alone: that is a figure
-            // that moved after it was read, and taking work away from an
-            // hour that was honestly read is not a correction.
-            var lastRead = piecesBySlot.Count == 0 ? 0 : piecesBySlot.Keys.Max();
-            if (lastRead > 0)
+            // Only once the day is over. While it is running the strip
+            // is deliberately the closed hours and nothing else - an
+            // hour half worked against a whole hour's minutes reads as a
+            // factory that has stopped, which is the reason the current
+            // hour is left out in the first place. The same objection
+            // applies to the open slot at twenty past four, so it waits
+            // for its own end: half five by the clock, since no reading
+            // will say so.
+            //
+            // The slot is put in even when nothing ran in it. A day that
+            // simply finished at half five has no work after the last
+            // reading and still has that hour's minutes, and those are
+            // what the sheet has already counted.
+            var open = ShiftSlots.OpenEnded;
+            var dayIsOver =
+                day.Date < HourlyProductionService.FloorNow.Date
+                || HourlyProductionService.FloorNow.TimeOfDay >= open.To;
+
+            if (dayIsOver && piecesBySlot.Count > 0)
             {
+                piecesBySlot.TryAdd(open.Index, 0);
+
+                // Only ever upwards. A line whose readings already come
+                // to more than the sheet has is left alone: that is a
+                // figure that moved after it was read, and taking work
+                // away from an hour that was honestly read is not a
+                // correction.
                 foreach (var line in lines)
                 {
                     var read = byLine.TryGetValue(line.LineId, out var snaps) && snaps.Count > 0
@@ -167,16 +183,16 @@ namespace FactoryManagementSystem.Services.Production
                     var missedPieces = line.Output - read;
                     if (missedPieces > 0)
                     {
-                        piecesBySlot[lastRead] =
-                            piecesBySlot.GetValueOrDefault(lastRead) + missedPieces;
+                        piecesBySlot[open.Index] =
+                            piecesBySlot.GetValueOrDefault(open.Index) + missedPieces;
                     }
 
                     if (line.EarnedMinutes is not > 0 || line.Sam is not > 0) continue;
                     var missedEarned = line.EarnedMinutes.Value - read * line.Sam.Value;
                     if (missedEarned > 0)
                     {
-                        earnedBySlot[lastRead] =
-                            earnedBySlot.GetValueOrDefault(lastRead) + missedEarned;
+                        earnedBySlot[open.Index] =
+                            earnedBySlot.GetValueOrDefault(open.Index) + missedEarned;
                     }
                 }
             }

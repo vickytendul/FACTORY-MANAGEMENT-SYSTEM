@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 
 namespace FactoryManagementSystem.Services.Attendance
@@ -17,13 +18,44 @@ namespace FactoryManagementSystem.Services.Attendance
     {
         private readonly NpgsqlDataSource _dataSource;
         private readonly ILogger<PayrollSnapshotRepository> _log;
+        private readonly IMemoryCache _cache;
 
         public PayrollSnapshotRepository(
-            NpgsqlDataSource dataSource, ILogger<PayrollSnapshotRepository> log)
+            NpgsqlDataSource dataSource,
+            ILogger<PayrollSnapshotRepository> log,
+            IMemoryCache cache)
         {
             _dataSource = dataSource;
             _log = log;
+            _cache = cache;
         }
+
+        /// A day that has been captured and has ended does not change.
+        ///
+        /// This whole class exists because a past day must read the same
+        /// tomorrow as it did today - see the note above. That is also
+        /// the licence to keep it: a reading of the 3rd of November
+        /// taken this morning is the reading of the 3rd of November.
+        ///
+        /// What it was costing: this read was uncached altogether, and
+        /// the OWE sheet takes it on every pass. One day is 28 kB, which
+        /// looked like nothing - but the sheet is usually asked for a
+        /// MONTH, and the month grows. By the 30th it is a whole month
+        /// of the factory, near 800 kB, fetched again for every screen
+        /// that refreshes and every figure anybody opens.
+        private static readonly TimeSpan ClosedDayTtl = TimeSpan.FromHours(12);
+
+        private static string Key(DateTime day) => $"PayrollSnapshot:{day:yyyyMMdd}";
+
+        /// Today is never kept. PayrollCaptureService writes over it
+        /// every hour and a supervisor opening the sheet should see the
+        /// last thing payroll posted, not the one before it.
+        ///
+        /// UTC and not the factory's date, deliberately: IST is ahead,
+        /// so a day this calls closed has certainly closed on the floor.
+        /// Erring that way costs one uncached read and the other way
+        /// would settle a day that is still being written.
+        private static bool Closed(DateTime day) => day.Date < DateTime.UtcNow.Date;
 
         /// What was kept for these days. Days with nothing kept are simply
         /// absent from the result, so the caller can tell "nobody was
@@ -33,28 +65,70 @@ namespace FactoryManagementSystem.Services.Attendance
         {
             var byDate = new Dictionary<DateTime, Dictionary<string, string>>();
 
+            // Whatever of the range is closed and already in hand. An
+            // empty map is kept and served as absence, which is how a
+            // day that was never captured stops being asked for again -
+            // the caller's "absent means never captured" still holds,
+            // because an empty one is not added to the answer.
+            var wanted = new List<DateTime>();
+            for (var d = fromDate.Date; d <= toDate.Date; d = d.AddDays(1))
+            {
+                if (Closed(d)
+                    && _cache.TryGetValue(Key(d), out Dictionary<string, string>? held)
+                    && held != null)
+                {
+                    if (held.Count > 0) byDate[d] = held;
+                    continue;
+                }
+                wanted.Add(d);
+            }
+
+            if (wanted.Count == 0) return byDate;
+
             // Blank statuses are skipped on the way in now, but a day was
             // written before that and would otherwise come back as a day
             // on which nobody was anything.
             await using var cmd = _dataSource.CreateCommand("""
                 select attendance_date, employee_code, status
                 from public.payroll_attendance
-                where attendance_date between @from and @to
+                where attendance_date = any(@d)
                   and coalesce(trim(status), '') <> ''
                 """);
-            cmd.Parameters.AddWithValue("from", fromDate.Date);
-            cmd.Parameters.AddWithValue("to", toDate.Date);
-
-            await using var r = await cmd.ExecuteReaderAsync();
-            while (await r.ReadAsync())
+            cmd.Parameters.Add(new NpgsqlParameter("d",
+                NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Date)
             {
-                var day = r.GetDateTime(0).Date;
-                if (!byDate.TryGetValue(day, out var map))
+                Value = wanted.ToArray(),
+            });
+
+            var fetched = new Dictionary<DateTime, Dictionary<string, string>>();
+            await using (var r = await cmd.ExecuteReaderAsync())
+            {
+                while (await r.ReadAsync())
                 {
-                    map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    byDate[day] = map;
+                    var day = r.GetDateTime(0).Date;
+                    if (!fetched.TryGetValue(day, out var map))
+                    {
+                        map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        fetched[day] = map;
+                    }
+                    map[r.GetString(1)] = r.GetString(2);
                 }
-                map[r.GetString(1)] = r.GetString(2);
+            }
+
+            // Every day that was asked for is kept if it is closed, the
+            // ones that came back empty included: an uncaptured day
+            // costs one query once, not one on every pass.
+            foreach (var d in wanted)
+            {
+                var map = fetched.GetValueOrDefault(d);
+                if (map != null) byDate[d] = map;
+                if (Closed(d))
+                {
+                    _cache.Set(
+                        Key(d),
+                        map ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                        ClosedDayTtl);
+                }
             }
 
             return byDate;
@@ -70,6 +144,13 @@ namespace FactoryManagementSystem.Services.Attendance
         /// codes and statuses go down as arrays and Postgres unnests them.
         public async Task SaveAsync(DateTime date, Dictionary<string, string> statuses)
         {
+            // Whatever is kept for this day is now the old answer. Today
+            // is never kept so this is usually nothing, but a day can be
+            // captured after it has closed - the capture that runs at
+            // one in the morning writes the day that just ended - and
+            // that one must not go on being served from memory.
+            _cache.Remove(Key(date.Date));
+
             // Only the people payroll actually said something about.
             //
             // Asked for a range that includes today, the vendor answers

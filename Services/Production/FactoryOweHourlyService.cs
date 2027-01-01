@@ -39,8 +39,19 @@ namespace FactoryManagementSystem.Services.Production
         }
 
         /// One line as the OWE sheet already knows it: how fast its work
-        /// is and how many people were on it.
-        public readonly record struct Line(int LineId, double? Sam, int Present);
+        /// is, how many people were on it, and what the sheet itself has
+        /// it down for today.
+        ///
+        /// The last two are what the sheet prints beside this strip.
+        /// They are passed in so the strip can end on the same figure
+        /// rather than on a second opinion about it - see the note on
+        /// the top-up in GetAsync.
+        public readonly record struct Line(
+            int LineId,
+            double? Sam,
+            int Present,
+            double? EarnedMinutes = null,
+            double Output = 0);
 
         /// One stretch of the day, closed and counted.
         public sealed record Hour(
@@ -117,6 +128,56 @@ namespace FactoryManagementSystem.Services.Production
                     if (line.Sam is not > 0) continue;
                     earnedBySlot.TryGetValue(s.SlotIndex, out var earned);
                     earnedBySlot[s.SlotIndex] = earned + made * line.Sam.Value;
+                }
+            }
+
+            // What the readings missed, put in the last hour they
+            // reached.
+            //
+            // A reading is taken at the end of each slot and there is no
+            // slot after the ninth, so anything the floor makes after
+            // that is never read. On 1 January the ninth was read at
+            // 16:32 with 4,280 pieces and the factory went on to 5,720;
+            // the strip ended on 39% beside a sheet saying 47%, and the
+            // two were not a disagreement about the day but about when
+            // somebody last looked.
+            //
+            // So each line's shortfall against what the sheet has it
+            // down for is added to the last hour that was read. That is
+            // already this file's rule for a gap in the middle of a day -
+            // "a day with a gap in its readings puts those hours' work in
+            // the hour that was read" - and overtime is the same gap with
+            // nothing after it. It is also what the caller asks for in so
+            // many words: built from these same lines, so the last
+            // cumulative figure is the factory OWE beside it.
+            //
+            // Only ever upwards. A line whose readings already come to
+            // more than the sheet has is left alone: that is a figure
+            // that moved after it was read, and taking work away from an
+            // hour that was honestly read is not a correction.
+            var lastRead = piecesBySlot.Count == 0 ? 0 : piecesBySlot.Keys.Max();
+            if (lastRead > 0)
+            {
+                foreach (var line in lines)
+                {
+                    var read = byLine.TryGetValue(line.LineId, out var snaps) && snaps.Count > 0
+                        ? snaps.Max(s => s.CumulativeOutput)
+                        : 0;
+
+                    var missedPieces = line.Output - read;
+                    if (missedPieces > 0)
+                    {
+                        piecesBySlot[lastRead] =
+                            piecesBySlot.GetValueOrDefault(lastRead) + missedPieces;
+                    }
+
+                    if (line.EarnedMinutes is not > 0 || line.Sam is not > 0) continue;
+                    var missedEarned = line.EarnedMinutes.Value - read * line.Sam.Value;
+                    if (missedEarned > 0)
+                    {
+                        earnedBySlot[lastRead] =
+                            earnedBySlot.GetValueOrDefault(lastRead) + missedEarned;
+                    }
                 }
             }
 

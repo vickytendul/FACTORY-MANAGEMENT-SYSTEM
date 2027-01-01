@@ -1856,7 +1856,13 @@ namespace FactoryManagementSystem.Controllers
                     ? await _hourlyOwe.GetAsync(
                         from,
                         lines.Select(l => new Services.Production.FactoryOweHourlyService.Line(
-                            l.LineId, l.Sam, l.Totals.TotalPresent)).ToList())
+                            l.LineId, l.Sam, l.Totals.TotalPresent,
+                            // What this sheet has the line down for, so
+                            // the strip can end on it. Readings stop at
+                            // the ninth slot and the floor does not, and
+                            // without these the strip ends wherever
+                            // somebody last looked.
+                            l.EarnedMinutes, l.Totals.Output)).ToList())
                     : new List<Services.Production.FactoryOweHourlyService.Hour>();
 
                 var answer = new

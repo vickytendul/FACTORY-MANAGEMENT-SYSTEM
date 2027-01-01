@@ -136,14 +136,34 @@ namespace FactoryManagementSystem.Controllers
         private readonly IMemoryCache _answers;
 
         /// Short on purpose. The pages that call these refresh themselves
-        /// every ten minutes, so a minute and a half is invisible to
-        /// somebody watching a figure, and long enough to cover the burst
-        /// when a shift starts and the floor opens the same report.
+        /// every ten minutes, so a few minutes is invisible to somebody
+        /// watching a figure, and long enough to cover the burst when a
+        /// shift starts and the floor opens the same report.
         ///
         /// It is a window, not a schedule: a reading taken at the start of
-        /// it is at most ninety seconds old when the window closes, which
-        /// is well inside how often payroll posts.
-        private static readonly TimeSpan AnswerTtl = TimeSpan.FromSeconds(90);
+        /// it is at most one window old when that window closes, which is
+        /// well inside how often payroll posts.
+        ///
+        /// Three minutes now, and the reason is the screens rather than
+        /// the data. Ninety seconds covers a burst - the floor opening
+        /// the same report at the start of a shift. What it does not
+        /// cover is the ordinary day, where a dozen screens each tick on
+        /// their own ten-minute clock, landing spread out rather than
+        /// together: at ninety seconds almost every one of them misses
+        /// and pays for its own pass over today, which is the largest
+        /// uncached read left in the application.
+        ///
+        /// What it costs is honest to state. The page already refreshes
+        /// itself only every ten minutes, so a figure on a wall is
+        /// routinely that old; this moves the worst case from about
+        /// eleven and a half minutes to about thirteen. Payroll posts
+        /// hourly and the production snapshot is taken by the slot, so
+        /// three minutes is still well inside the rate at which anything
+        /// underneath actually moves. The one thing that does move
+        /// faster is a supervisor marking attendance - and they do not
+        /// watch it arrive here, because the OWE sheet would not have
+        /// asked again for up to ten minutes either way.
+        private static readonly TimeSpan AnswerTtl = TimeSpan.FromMinutes(3);
 
         [HttpGet]
         public async Task<IActionResult> Get(

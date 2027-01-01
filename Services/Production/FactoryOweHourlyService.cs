@@ -39,19 +39,8 @@ namespace FactoryManagementSystem.Services.Production
         }
 
         /// One line as the OWE sheet already knows it: how fast its work
-        /// is, how many people were on it, and what the sheet itself has
-        /// it down for today.
-        ///
-        /// The last two are what the sheet prints beside this strip.
-        /// They are passed in so the strip can end on the same figure
-        /// rather than on a second opinion about it - see the note on
-        /// the top-up in GetAsync.
-        public readonly record struct Line(
-            int LineId,
-            double? Sam,
-            int Present,
-            double? EarnedMinutes = null,
-            double Output = 0);
+        /// is and how many people were on it.
+        public readonly record struct Line(int LineId, double? Sam, int Present);
 
         /// One stretch of the day, closed and counted.
         public sealed record Hour(
@@ -76,7 +65,16 @@ namespace FactoryManagementSystem.Services.Production
         /// Returns an empty list rather than throwing: this hangs off the
         /// OWE sheet, and no sheet should fail to draw because the hourly
         /// readings are unavailable.
-        public async Task<List<Hour>> GetAsync(DateTime day, IReadOnlyList<Line> lines)
+        /// [dayEarnedMinutes] and [dayOutput] are what the sheet itself
+        /// prints for the day. Given them, the strip ends on the sheet's
+        /// own figure instead of on a second arithmetic that has to
+        /// agree with it; left null, it ends where the readings do, as
+        /// it used to.
+        public async Task<List<Hour>> GetAsync(
+            DateTime day,
+            IReadOnlyList<Line> lines,
+            double? dayEarnedMinutes = null,
+            double? dayOutput = null)
         {
             if (lines.Count == 0) return new List<Hour>();
 
@@ -165,37 +163,26 @@ namespace FactoryManagementSystem.Services.Production
                 day.Date < HourlyProductionService.FloorNow.Date
                 || HourlyProductionService.FloorNow.TimeOfDay >= open.To;
 
-            if (dayIsOver && piecesBySlot.Count > 0)
-            {
-                piecesBySlot.TryAdd(open.Index, 0);
-
-                // Only ever upwards. A line whose readings already come
-                // to more than the sheet has is left alone: that is a
-                // figure that moved after it was read, and taking work
-                // away from an hour that was honestly read is not a
-                // correction.
-                foreach (var line in lines)
-                {
-                    var read = byLine.TryGetValue(line.LineId, out var snaps) && snaps.Count > 0
-                        ? snaps.Max(s => s.CumulativeOutput)
-                        : 0;
-
-                    var missedPieces = line.Output - read;
-                    if (missedPieces > 0)
-                    {
-                        piecesBySlot[open.Index] =
-                            piecesBySlot.GetValueOrDefault(open.Index) + missedPieces;
-                    }
-
-                    if (line.EarnedMinutes is not > 0 || line.Sam is not > 0) continue;
-                    var missedEarned = line.EarnedMinutes.Value - read * line.Sam.Value;
-                    if (missedEarned > 0)
-                    {
-                        earnedBySlot[open.Index] =
-                            earnedBySlot.GetValueOrDefault(open.Index) + missedEarned;
-                    }
-                }
-            }
+            // What goes in it is the day's own total less what the
+            // readings came to, and it is worked out that way round
+            // deliberately.
+            //
+            // The first try at this added up each line's shortfall
+            // instead, which is the same sum in principle and was not in
+            // practice: a line's earned minutes are its day figure where
+            // it has one and its output times its SAM where it does not,
+            // a line can have the first without a SAM at all, and every
+            // one of those branches is a way for a reconstruction to
+            // come out a few thousand minutes short - as it did, twice,
+            // at 53% and then 46% beside a sheet saying 48%.
+            //
+            // Subtracting is not a short cut round that. It is the
+            // thing the caller asks for in so many words - built from
+            // these same lines, so the last cumulative figure is the
+            // factory OWE beside it - and the only way to be sure of it
+            // is to end on the sheet's number rather than on a second
+            // arithmetic that has to agree with it.
+            if (dayIsOver && piecesBySlot.Count > 0) piecesBySlot.TryAdd(open.Index, 0);
 
             // Only the people the sheet already counts, so the
             // denominator here and the one on the sheet are the same
@@ -204,7 +191,7 @@ namespace FactoryManagementSystem.Services.Production
             if (present <= 0) return new List<Hour>();
 
             var hours = new List<Hour>();
-            double cumEarned = 0, cumAvailable = 0;
+            double cumEarned = 0, cumAvailable = 0, cumPieces = 0;
 
             foreach (var slot in ShiftSlots.All)
             {
@@ -220,16 +207,30 @@ namespace FactoryManagementSystem.Services.Production
                 if (!piecesBySlot.ContainsKey(slot.Index)) break;
 
                 var earned = earnedBySlot.GetValueOrDefault(slot.Index);
+                var pieces = piecesBySlot.GetValueOrDefault(slot.Index);
                 var available = (double)present * slot.Minutes;
 
+                // The open slot carries the rest of the day, which is
+                // the day's total less everything read before it. Never
+                // below nought: a day's figure that has come down since
+                // the last reading is not an hour of negative work.
+                if (slot.Index == open.Index && dayIsOver)
+                {
+                    if (dayEarnedMinutes is { } allEarned)
+                        earned = Math.Max(0, allEarned - cumEarned);
+                    if (dayOutput is { } allMade)
+                        pieces = Math.Max(0, allMade - cumPieces);
+                }
+
                 cumEarned += earned;
+                cumPieces += pieces;
                 cumAvailable += available;
 
                 hours.Add(new Hour(
                     slot.Index,
                     slot.Label,
                     slot.Minutes,
-                    piecesBySlot.GetValueOrDefault(slot.Index),
+                    pieces,
                     earned,
                     available,
                     available > 0 ? earned / available * 100 : null,

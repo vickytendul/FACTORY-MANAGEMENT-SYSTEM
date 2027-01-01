@@ -1856,13 +1856,15 @@ namespace FactoryManagementSystem.Controllers
                     ? await _hourlyOwe.GetAsync(
                         from,
                         lines.Select(l => new Services.Production.FactoryOweHourlyService.Line(
-                            l.LineId, l.Sam, l.Totals.TotalPresent,
-                            // What this sheet has the line down for, so
-                            // the strip can end on it. Readings stop at
-                            // the ninth slot and the floor does not, and
-                            // without these the strip ends wherever
-                            // somebody last looked.
-                            l.EarnedMinutes, l.Totals.Output)).ToList())
+                            l.LineId, l.Sam, l.Totals.TotalPresent)).ToList(),
+                        // The day's own totals, so the strip ends on
+                        // them. Read the same way BuildOverall reads
+                        // them for the row beside it - every line that
+                        // earned any - because agreeing with that row
+                        // is the entire point of passing them.
+                        lines.Where(l => l.EarnedMinutes != null)
+                             .Sum(l => l.EarnedMinutes!.Value),
+                        lines.Sum(l => l.Totals.Output))
                     : new List<Services.Production.FactoryOweHourlyService.Hour>();
 
                 var answer = new

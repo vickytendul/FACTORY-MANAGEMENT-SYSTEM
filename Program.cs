@@ -652,6 +652,15 @@ app.UseHttpsRedirection();
 
 app.UseCors("AllowFlutter");
 
+// After CORS, so the browser lets the web build read the sentence in
+// the body instead of reporting a CORS failure over it, and before
+// authentication, because the login endpoint has to be turned away
+// too - an old build that is refused everything else still has to be
+// told why when it lands back on its login page.
+//
+// Does nothing at all until App:MinVersion is set above 0.
+app.UseMiddleware<FactoryManagementSystem.Services.AppVersionGate>();
+
 app.UseAuthentication();
 
 // After authentication so a real token still names its own user, and

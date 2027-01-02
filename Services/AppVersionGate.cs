@@ -69,9 +69,28 @@ namespace FactoryManagementSystem.Services
         /// the reason BoardScopeMiddleware gives for doing the opposite:
         /// there, forgetting a path leaves a door open; here, forgetting
         /// one stops a screen, which is noticed the same morning.
+        ///
+        /// It was noticed the same morning. The two proxies below are
+        /// the only calls the app makes with its own http client instead
+        /// of ApiService, and each was written before this gate existed
+        /// with a plain Content-Type header and nothing else; the gate
+        /// turned both away and Layout Allocation could not fetch its
+        /// lines. The app now sends the header on both - but an APK
+        /// already on the floor does not, and the floor is not going to
+        /// stop while it is handed a new one.
+        ///
+        /// TEMPORARY, and the only reason it is safe: both are
+        /// [AllowAnonymous] and were callable by anything before this
+        /// gate was written, so exempting them opens nothing new, and an
+        /// old build still cannot log in - /api/auth is gated, it sends
+        /// no header, and without a session there is no screen for these
+        /// two to feed. Take them out once the new APK is on every
+        /// device.
         private static readonly string[] Exempt =
         [
             "/api/supabasemigration",
+            "/api/companyapiproxy",
+            "/api/employeeapiproxy",
         ];
 
         public async Task InvokeAsync(HttpContext context)

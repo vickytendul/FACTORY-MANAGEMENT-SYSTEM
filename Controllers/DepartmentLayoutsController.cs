@@ -487,9 +487,25 @@ namespace FactoryManagementSystem.Controllers
 
         /// Puts somebody on a work detail.
         ///
-        /// Refuses if they are on a sewing line. One person stands in one
-        /// place, and the two systems keep their allocations in different
-        /// tables, so no unique index can say this - only a check can.
+        /// It used to refuse anybody already on a sewing line, on the
+        /// grounds that one person stands in one place. The factory wants
+        /// its departments listed whole - every checker under QUALITY on
+        /// the quality layout, whether or not a line is also holding them
+        /// - so that refusal is gone.
+        ///
+        /// Nothing double-counts as a result, and this was true before the
+        /// refusal was lifted rather than arranged for it. Both sheets
+        /// that add these up already settle the same way, in the same
+        /// words: the line wins. DirectLabourController skips a placement
+        /// whose code is on a line that day, because the line is what
+        /// feeds OWE; StrengthSummaryController counts inDepartment only
+        /// where the code is not in allocatedLineByCode, so its
+        /// onLine + inDepartment cannot count one person twice.
+        ///
+        /// So a person on both is on the layout twice and in the totals
+        /// once, which is exactly what was asked for. The reply still says
+        /// which line holds them - scanning the wrong badge should not be
+        /// silent just because it is now allowed.
         [HttpPost("allocate")]
         public async Task<IActionResult> Allocate([FromBody] AllocateRequest request)
         {
@@ -514,14 +530,6 @@ namespace FactoryManagementSystem.Controllers
                         (t.EmployeeCode ?? string.Empty).Trim(), code,
                         StringComparison.OrdinalIgnoreCase));
 
-                if (onLine is not null)
-                    return BadRequest(new
-                    {
-                        Success = false,
-                        Message = $"{employee.Name} is already allocated to line {onLine.LineId}. "
-                                  + "Remove them from the line first.",
-                    });
-
                 // Where they are now, read before the write, so the reply
                 // can say they were moved rather than leaving the
                 // supervisor to notice a slot has quietly emptied.
@@ -540,6 +548,10 @@ namespace FactoryManagementSystem.Controllers
                     movedFrom = existing is null
                         ? null
                         : $"{existing.Value.Department} - {existing.Value.WorkDetail}",
+                    // Not a refusal any more, but still worth saying. The
+                    // supervisor meant to do this or scanned the wrong
+                    // badge, and only one of those is improved by silence.
+                    alsoOnLine = onLine?.LineId,
                 });
             }
             catch (Exception ex)
